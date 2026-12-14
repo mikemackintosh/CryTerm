@@ -751,6 +751,11 @@ static NSString *const iTermProfilePreferencesUpdateSessionName = @"iTermProfile
     return [_profiles selectedGuid];
 }
 
+- (void)selectProfileWithGuid:(NSString *)guid {
+    [_profiles reloadData];
+    [_profiles selectRowByGuid:guid];
+}
+
 - (void)ensureSessionNameVisible {
     // Unless a custom title function is in use, ensure session name is visible in the title.
     const NSUInteger components = [self unsignedIntegerForKey:KEY_TITLE_COMPONENTS];

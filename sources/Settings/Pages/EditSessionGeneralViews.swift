@@ -236,6 +236,7 @@ final class EditSessionProfileChooser: NSView, SettingsFormCustomView, ProfileLi
     let list: ProfileListView
     let useButton: SettingsFormButton
     let copyButton: SettingsFormButton
+    let saveAsNewButton: SettingsFormButton
     private weak var context: SettingsNodeContext?
     private var enabled = true
     /// The session profile and the profile it came from when the list last chose one, so it's
@@ -251,26 +252,37 @@ final class EditSessionProfileChooser: NSView, SettingsFormCustomView, ProfileLi
         copyButton = SettingsFormButton(title: String(localized: "Settings.EditSession.General.CopyToSelectedProfile",
                                                       defaultValue: "Copy Current Settings to Selected Profile",
                                                       comment: "Button in the Edit Session window: the profile chosen in the list takes the session's current settings"))
+        saveAsNewButton = SettingsFormButton(title: String(localized: "Settings.EditSession.General.SaveAsNewProfile",
+                                                           defaultValue: "Save Current Settings as New Profile",
+                                                           comment: "Button in the Edit Session window: adds a new profile that has the session's current settings, without changing any existing profile"))
         super.init(frame: .zero)
         list.delegate = self
         list.translatesAutoresizingMaskIntoConstraints = false
         list.setAccessibilityIdentifier("session.profiles")
         // One column, so no header.
         list.tableView().headerView = nil
-        for button in [useButton, copyButton] {
+        for button in [useButton, copyButton, saveAsNewButton] {
             button.bezelStyle = .rounded
             button.isEnabled = false
         }
         useButton.setAccessibilityIdentifier("session.useSelectedProfile")
         copyButton.setAccessibilityIdentifier("session.copyToSelectedProfile")
+        saveAsNewButton.setAccessibilityIdentifier("session.saveAsNewProfile")
+        saveAsNewButton.onAction = { [weak self] in
+            self?.saveAsNew()
+        }
         useButton.onAction = { [weak self] in
             self?.useSelected()
         }
         copyButton.onAction = { [weak self] in
             self?.copyToSelected()
         }
-        let buttons = NSStackView(views: [copyButton, useButton])
-        buttons.orientation = .horizontal
+        let topRow = NSStackView(views: [copyButton, useButton])
+        topRow.orientation = .horizontal
+        topRow.spacing = 8
+        let buttons = NSStackView(views: [topRow, saveAsNewButton])
+        buttons.orientation = .vertical
+        buttons.alignment = .leading
         buttons.spacing = 8
         buttons.translatesAutoresizingMaskIntoConstraints = false
         addSubview(list)
@@ -320,6 +332,8 @@ final class EditSessionProfileChooser: NSView, SettingsFormCustomView, ProfileLi
     private func updateButtons() {
         useButton.isEnabled = enabled && list.hasSelection
         copyButton.isEnabled = enabled && list.hasSelection
+        // Needs no selection: it adds a profile.
+        saveAsNewButton.isEnabled = enabled
     }
 
     private func useSelected() {
@@ -334,6 +348,15 @@ final class EditSessionProfileChooser: NSView, SettingsFormCustomView, ProfileLi
             return
         }
         EditSessionProfileActions.copy(sessionProfile: session, toProfileWithGuid: guid, window: window)
+    }
+
+    private func saveAsNew() {
+        guard let session = sessionProfile,
+              let guid = EditSessionProfileActions.saveAsNewProfile(sessionProfile: session) else {
+            return
+        }
+        list.reloadData()
+        list.selectRow(byGuid: guid)
     }
 
     // MARK: ProfileListViewDelegate

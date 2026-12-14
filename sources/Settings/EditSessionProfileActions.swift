@@ -127,7 +127,46 @@ final class EditSessionProfileActions: NSObject {
         let current = model.bookmark(withGuid: guid) ?? destination
         model.setBookmark(profile(copying: sessionProfile, to: current), withGuid: guid)
         NotificationCenter.default.post(name: NSNotification.Name(kReloadAllProfiles), object: nil)
-        iTermUserDefaults.userDefaults().set(model.rawData, forKey: "New Bookmarks")
+        iTermUserDefaults.userDefaults().set(model.rawData(), forKey: "New Bookmarks")
+    }
+
+    /// Adds a shared profile that has a session's current settings, leaving every existing profile
+    /// alone. It's named “Copy of …” after the profile the session came from, with a number added
+    /// if that name is taken. Returns the new profile's guid.
+    @objc(saveSessionProfileAsNewProfile:)
+    @discardableResult
+    static func saveAsNewProfile(sessionProfile: [AnyHashable: Any]) -> String? {
+        let model = ProfileModel.sharedInstance()!
+        guard let guid = ProfileModel.freshGuid() else {
+            DLog("No guid for a new profile")
+            return nil
+        }
+        let original = (sessionProfile[KEY_ORIGINAL_GUID] as? String).flatMap { model.bookmark(withGuid: $0) }
+        let sourceName = (original?[KEY_NAME] as? String) ?? (sessionProfile[KEY_NAME] as? String) ?? ""
+        let baseName = String(format: String(localized: "ProfilePreferences.CopyOfProfileName",
+                                             defaultValue: "Copy of %@",
+                                             comment: "Default name for a duplicated profile. %@ is the original profile name."),
+                              sourceName)
+        var name = baseName
+        var number = 2
+        while model.bookmark(withName: name) != nil {
+            name = "\(baseName) (\(number))"
+            number += 1
+        }
+        var newProfile = profile(copying: sessionProfile, to: [KEY_GUID: guid, KEY_NAME: name])
+        newProfile[KEY_DEFAULT_BOOKMARK] = "No"
+        // Don't make a second profile with the same shortcut, bound hosts, or hotkey window.
+        newProfile[KEY_SHORTCUT] = ""
+        newProfile[KEY_BOUND_HOSTS] = [String]()
+        newProfile[KEY_HAS_HOTKEY] = false
+        if let tags = newProfile[KEY_TAGS] as? [String] {
+            newProfile[KEY_TAGS] = tags.filter { $0 != kProfileDynamicTag }
+        }
+        DLog("Save session profile \(sessionProfile[KEY_GUID] ?? "nil") as new profile \(guid)")
+        model.addBookmark(newProfile)
+        NotificationCenter.default.post(name: NSNotification.Name(kReloadAllProfiles), object: nil)
+        iTermUserDefaults.userDefaults().set(model.rawData(), forKey: "New Bookmarks")
+        return guid
     }
 
     /// What says whether a profile is dynamic and where it came from. A session's copy has its

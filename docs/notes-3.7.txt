@@ -23,6 +23,10 @@ New Features:
   bar, another window’s tab bar, or a new window.
 
 Improvements:
+- Edit Session has a “Save Current Settings as
+  New Profile” button, so you can keep changes
+  you made to a session without overwriting the
+  profile it came from.
 - Dimmed panes can fade toward black or white
   instead of gray, like a translucent shade over
   the pane, or keep their colors and become

@@ -32,6 +32,9 @@
 @property(nonatomic, readonly) NSTextField *profileNameFieldForEditCurrentSession;
 @property(nonatomic, readonly) NSString *selectedGuid;
 
+// Selects a profile in the Edit Session window's list of profiles.
+- (void)selectProfileWithGuid:(NSString *)guid;
+
 - (void)layoutSubviewsForEditCurrentSessionMode;
 - (void)updateShortcutTitles;
 - (void)windowWillClose;

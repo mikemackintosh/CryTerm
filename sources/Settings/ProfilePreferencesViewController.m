@@ -730,6 +730,18 @@ andEditComponentWithIdentifier:(NSString *)identifier
                                                 window:self.view.window];
 }
 
+// Edit Session: keep the session's current settings as a new profile instead of overwriting one.
+- (IBAction)saveAsNewProfile:(id)sender {
+    Profile *sourceProfile = [self selectedProfile];
+    if (!sourceProfile[KEY_GUID]) {
+        return;
+    }
+    NSString *guid = [iTermEditSessionProfileActions saveSessionProfileAsNewProfile:sourceProfile];
+    if (guid) {
+        [_generalViewController selectProfileWithGuid:guid];
+    }
+}
+
 - (NSArray<NSString *> *)visibleBulkCopyIdentifiers {
     return [_tabView.tabViewItems mapWithBlock:^id(__kindof NSTabViewItem *tabViewItem) {
         // Key on the stable xib identifier, not the localized label, so bulk

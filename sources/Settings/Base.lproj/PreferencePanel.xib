@@ -9956,7 +9956,7 @@ instead of the system keyboard.</string>
                     </textFieldCell>
                 </textField>
                 <button verticalHuggingPriority="750" fixedFrame="YES" translatesAutoresizingMaskIntoConstraints="NO" id="15140" userLabel="Copy Preferences to Profile push button">
-                    <rect key="frame" x="93" y="75" width="296" height="32"/>
+                    <rect key="frame" x="93" y="107" width="296" height="32"/>
                     <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMinY="YES"/>
                     <buttonCell key="cell" type="push" title="Copy Current Settings to Selected Profile" bezelStyle="rounded" alignment="center" borderStyle="border" imageScaling="proportionallyDown" inset="2" id="15141">
                         <behavior key="behavior" pushIn="YES" lightByBackground="YES" lightByGray="YES"/>
@@ -9966,15 +9966,26 @@ instead of the system keyboard.</string>
                         <action selector="copyToProfile:" target="HVI-63-mNz" id="GLN-Ka-hec"/>
                     </connections>
                 </button>
+                <button toolTip="Adds a new profile with this session's current settings. No existing profile is changed." verticalHuggingPriority="750" fixedFrame="YES" translatesAutoresizingMaskIntoConstraints="NO" id="sNp-Nw-Btn" userLabel="Save as New Profile push button">
+                    <rect key="frame" x="93" y="75" width="296" height="32"/>
+                    <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMinY="YES"/>
+                    <buttonCell key="cell" type="push" title="Save Current Settings as New Profile" bezelStyle="rounded" alignment="center" borderStyle="border" imageScaling="proportionallyDown" inset="2" id="sNp-Nw-Cel">
+                        <behavior key="behavior" pushIn="YES" lightByBackground="YES" lightByGray="YES"/>
+                        <font key="font" metaFont="system"/>
+                    </buttonCell>
+                    <connections>
+                        <action selector="saveAsNewProfile:" target="HVI-63-mNz" id="sNp-Nw-Act"/>
+                    </connections>
+                </button>
                 <customView fixedFrame="YES" translatesAutoresizingMaskIntoConstraints="NO" id="15766" customClass="ProfileListView">
-                    <rect key="frame" x="16" y="123" width="530" height="200"/>
+                    <rect key="frame" x="16" y="155" width="530" height="168"/>
                     <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMinY="YES"/>
                     <connections>
                         <outlet property="delegate" destination="dVg-Ac-SiZ" id="Om9-WP-Nbp"/>
                     </connections>
                 </customView>
                 <button verticalHuggingPriority="750" fixedFrame="YES" translatesAutoresizingMaskIntoConstraints="NO" id="15768" userLabel="Change Profile push button">
-                    <rect key="frame" x="389" y="75" width="163" height="32"/>
+                    <rect key="frame" x="389" y="107" width="163" height="32"/>
                     <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMinY="YES"/>
                     <buttonCell key="cell" type="push" title="Use Selected Profile" bezelStyle="rounded" alignment="center" borderStyle="border" imageScaling="proportionallyDown" inset="2" id="15769">
                         <behavior key="behavior" pushIn="YES" lightByBackground="YES" lightByGray="YES"/>
