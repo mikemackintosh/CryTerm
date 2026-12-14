@@ -1413,6 +1413,8 @@ CA
                 <outlet property="_dimOnlyText" destination="5330" id="2OE-k6-8S9"/>
                 <outlet property="_dimmingAmount" destination="5337" id="Pwn-Ta-ZhW"/>
                 <outlet property="_dimmingAmountLabel" destination="5339" id="3WP-HY-Alu"/>
+                <outlet property="_dimmingTint" destination="cTd-Tn-Pop" id="cTd-Tn-Ou1"/>
+                <outlet property="_dimmingTintLabel" destination="cTd-Tn-Lbl" id="cTd-Tn-Ou2"/>
                 <outlet property="_disableFullscreenTransparency" destination="5753" id="Ibc-LY-vU4"/>
                 <outlet property="_enableDivisionView" destination="tyx-QN-l9J" id="xDl-eU-ywR"/>
                 <outlet property="_enableProxyIcon" destination="6Pr-69-fM1" id="0ul-fx-Xb8"/>
@@ -9565,7 +9567,7 @@ You can choose to define the characters considered part of a word with a regular
                                 <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
                                 <subviews>
                                     <customView fixedFrame="YES" translatesAutoresizingMaskIntoConstraints="NO" id="YkA-5c-Wt0" customClass="iTermPreferencesInnerTabContainerView">
-                                        <rect key="frame" x="0.0" y="243" width="672" height="105"/>
+                                        <rect key="frame" x="0.0" y="217" width="672" height="131"/>
                                         <autoresizingMask key="autoresizingMask" flexibleMinX="YES" flexibleMaxX="YES" flexibleMinY="YES"/>
                                         <subviews>
                                             <button fixedFrame="YES" translatesAutoresizingMaskIntoConstraints="NO" id="4560">
@@ -9593,7 +9595,7 @@ You can choose to define the characters considered part of a word with a regular
                                                 </connections>
                                             </button>
                                             <customView fixedFrame="YES" translatesAutoresizingMaskIntoConstraints="NO" id="3FO-hC-V4I" userLabel="iTermSlider" customClass="iTermSlider">
-                                                <rect key="frame" x="240" y="82" width="279" height="20"/>
+                                                <rect key="frame" x="240" y="108" width="279" height="20"/>
                                                 <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
                                                 <subviews>
                                                     <slider toolTip="Inactive sessions get dimmed to help find the active session." verticalHuggingPriority="750" fixedFrame="YES" translatesAutoresizingMaskIntoConstraints="NO" id="5337">
@@ -9611,9 +9613,39 @@ You can choose to define the characters considered part of a word with a regular
                                                 </connections>
                                             </customView>
                                             <textField focusRingType="none" verticalHuggingPriority="750" fixedFrame="YES" allowsCharacterPickerTouchBarItem="YES" translatesAutoresizingMaskIntoConstraints="NO" id="5339">
-                                                <rect key="frame" x="18" y="84" width="216" height="16"/>
+                                                <rect key="frame" x="18" y="110" width="216" height="16"/>
                                                 <autoresizingMask key="autoresizingMask" flexibleMinX="YES" flexibleMinY="YES"/>
                                                 <textFieldCell key="cell" scrollable="YES" lineBreakMode="clipping" sendsActionOnEndEditing="YES" alignment="right" title="Dimming amount:" id="5340">
+                                                    <font key="font" metaFont="system"/>
+                                                    <color key="textColor" name="controlTextColor" catalog="System" colorSpace="catalog"/>
+                                                    <color key="backgroundColor" name="controlColor" catalog="System" colorSpace="catalog"/>
+                                                </textFieldCell>
+                                            </textField>
+                                            <popUpButton toolTip="What inactive panes fade toward. Black or white looks like a translucent shade; gray washes colors out. Transparent leaves colors alone and makes the pane see-through." verticalHuggingPriority="750" fixedFrame="YES" translatesAutoresizingMaskIntoConstraints="NO" id="cTd-Tn-Pop">
+                                                <rect key="frame" x="237" y="79" width="285" height="26"/>
+                                                <autoresizingMask key="autoresizingMask" flexibleMinX="YES" flexibleMinY="YES"/>
+                                                <popUpButtonCell key="cell" type="push" title="Gray" bezelStyle="rounded" alignment="left" lineBreakMode="clipping" state="on" borderStyle="borderAndBezel" inset="2" arrowPosition="arrowAtCenter" preferredEdge="maxY" selectedItem="cTd-Tn-Gry" id="cTd-Tn-Cel">
+                                                    <behavior key="behavior" lightByBackground="YES" lightByGray="YES"/>
+                                                    <font key="font" metaFont="message"/>
+                                                    <menu key="menu" title="OtherViews" id="cTd-Tn-Mnu">
+                                                        <items>
+                                                            <menuItem title="Gray" state="on" id="cTd-Tn-Gry">
+                                                                <modifierMask key="keyEquivalentModifierMask"/>
+                                                            </menuItem>
+                                                            <menuItem title="Black" tag="1" id="cTd-Tn-Blk"/>
+                                                            <menuItem title="White" tag="2" id="cTd-Tn-Wht"/>
+                                                            <menuItem title="Transparent" tag="3" id="cTd-Tn-Trn"/>
+                                                        </items>
+                                                    </menu>
+                                                </popUpButtonCell>
+                                                <connections>
+                                                    <action selector="settingChanged:" target="wvi-ET-SJJ" id="cTd-Tn-Act"/>
+                                                </connections>
+                                            </popUpButton>
+                                            <textField focusRingType="none" verticalHuggingPriority="750" fixedFrame="YES" allowsCharacterPickerTouchBarItem="YES" translatesAutoresizingMaskIntoConstraints="NO" id="cTd-Tn-Lbl">
+                                                <rect key="frame" x="18" y="85" width="216" height="16"/>
+                                                <autoresizingMask key="autoresizingMask" flexibleMinX="YES" flexibleMinY="YES"/>
+                                                <textFieldCell key="cell" scrollable="YES" lineBreakMode="clipping" sendsActionOnEndEditing="YES" alignment="right" title="Dim toward:" id="cTd-Tn-LbC">
                                                     <font key="font" metaFont="system"/>
                                                     <color key="textColor" name="controlTextColor" catalog="System" colorSpace="catalog"/>
                                                     <color key="backgroundColor" name="controlColor" catalog="System" colorSpace="catalog"/>

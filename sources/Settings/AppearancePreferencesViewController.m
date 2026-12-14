@@ -92,6 +92,10 @@ NSString *const iTermProcessTypeDidChangeNotification = @"iTermProcessTypeDidCha
     IBOutlet NSSlider *_dimmingAmount;
     IBOutlet NSTextField *_dimmingAmountLabel;
 
+    // What dimming fades toward: gray, black, or white.
+    IBOutlet NSPopUpButton *_dimmingTint;
+    IBOutlet NSTextField *_dimmingTintLabel;
+
     // Dim inactive split panes.
     IBOutlet NSButton *_dimInactiveSplitPanes;
 
@@ -436,6 +440,12 @@ NSString *const iTermProcessTypeDidChangeNotification = @"iTermProcessTypeDidCha
                            key:kPreferenceKeyDimmingAmount
                    relatedView:_dimmingAmountLabel
                           type:kPreferenceInfoTypeSlider];
+    info.onChange = ^() { [weakSelf postRefreshNotification]; };
+
+    info = [self defineControl:_dimmingTint
+                           key:kPreferenceKeyDimmingTint
+                   relatedView:_dimmingTintLabel
+                          type:kPreferenceInfoTypePopup];
     info.onChange = ^() { [weakSelf postRefreshNotification]; };
 
     info = [self defineControl:_dimInactiveSplitPanes

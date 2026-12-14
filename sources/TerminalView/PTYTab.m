@@ -3955,10 +3955,22 @@ static void SetAgainstGrainDim(BOOL isVertical, NSSize *dest, CGFloat value) {
 }
 
 // Blur the window if any session is blurred.
+// Blur radius behind panes that dimming has made see-through, so what is behind the window
+// reads as frosted glass instead of competing with the text.
+static const double PTYTabDimmingTransparencyBlurRadius = 12;
+
+static BOOL PTYTabSessionIsSeeThroughFromDimming(PTYSession *session) {
+    return session.textview.dimmingTransparency > 0 && [session.textview useTransparency];
+}
+
 - (BOOL)blur {
     int y = 0;
     NSArray<PTYSession *> *sessions = [self tiledSessions];
     for (PTYSession *session in sessions) {
+        if (PTYTabSessionIsSeeThroughFromDimming(session)) {
+            ++y;
+            continue;
+        }
         if ([session transparency] > 0 &&
             [[session textview] useTransparency] &&
             [[[session profile] objectForKey:KEY_BLUR] boolValue]) {
@@ -3972,14 +3984,20 @@ static void SetAgainstGrainDim(BOOL isVertical, NSSize *dest, CGFloat value) {
     double sum = 0;
     double count = 0;
     NSArray<PTYSession *> *sessions = [self tiledSessions];
+    double dimmingRadius = 0;
     for (PTYSession *session in sessions) {
+        if (PTYTabSessionIsSeeThroughFromDimming(session)) {
+            dimmingRadius = PTYTabDimmingTransparencyBlurRadius;
+        }
         if ([[[session profile] objectForKey:KEY_BLUR] boolValue]) {
             sum += [[session profile] objectForKey:KEY_BLUR_RADIUS] ? [[[session profile] objectForKey:KEY_BLUR_RADIUS] floatValue] : 2.0;
             ++count;
         }
     }
     if (count > 0) {
-        return MIN(iTermMaxBlurRadius(), sum / count);
+        return MIN(iTermMaxBlurRadius(), MAX(dimmingRadius, sum / count));
+    } else if (dimmingRadius > 0) {
+        return MIN(iTermMaxBlurRadius(), dimmingRadius);
     } else {
         // This shouldn't actually happen, but better safe than divide by zero.
         return 2.0;

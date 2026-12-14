@@ -8891,6 +8891,7 @@ static NSString *const PTYSessionComposerPrefixUserDataKeyDetectedByTrigger = @"
 }
 
 - (void)refreshTerminal:(NSNotification *)notification {
+    [self updateDimmingTransparency];
     [self sync];
 }
 
@@ -20446,6 +20447,11 @@ static NSString *PTYSessionDECRQCRANoLabel(void) {
         _config.dimOnlyText = dimOnlyText;
         dirty = YES;
     }
+    const double dimmingGrayLevel = [iTermPreferences dimmingGrayLevel];
+    if (_config.dimmingGrayLevel != dimmingGrayLevel) {
+        _config.dimmingGrayLevel = dimmingGrayLevel;
+        dirty = YES;
+    }
     const BOOL darkMode = [NSApp effectiveAppearance].it_isDark;
     const BOOL darkModeDidChange = (_config.darkMode != darkMode);
     if (darkModeDidChange) {
@@ -20468,7 +20474,8 @@ static NSString *PTYSessionDECRQCRANoLabel(void) {
         _config.alertOnNextMark = compoundAlertOnNextMark;
         dirty = YES;
     }
-    const double dimmingAmount = _view.adjustedDimmingAmount;
+    // When dimming makes panes see-through their colors are left alone.
+    const double dimmingAmount = [iTermPreferences dimmingIsTransparent] ? 0 : _view.adjustedDimmingAmount;
     if (_config.dimmingAmount != dimmingAmount) {
         _config.dimmingAmount = dimmingAmount;
         dirty = YES;
@@ -23010,8 +23017,21 @@ static const int iTermNestedFramerRecoveryMaximumExtensions = 4;
 }
 
 - (void)sessionViewDimmingAmountDidChange:(CGFloat)newDimmingAmount {
+    [self updateDimmingTransparency];
     [self sync];
     [_textview requestDelegateRedraw];
+}
+
+// Makes the pane see-through in proportion to how dimmed it is, if that is how dimming is set
+// to look.
+- (void)updateDimmingTransparency {
+    const double dimmingTransparency = [iTermPreferences dimmingIsTransparent] ? _view.adjustedDimmingAmount : 0;
+    if (_textview.dimmingTransparency == dimmingTransparency) {
+        return;
+    }
+    DLog(@"Set dimming transparency to %@ for %@", @(dimmingTransparency), self);
+    _textview.dimmingTransparency = dimmingTransparency;
+    [self useTransparencyDidChange];
 }
 
 - (BOOL)sessionViewIsVisible {

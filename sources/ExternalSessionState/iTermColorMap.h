@@ -157,6 +157,9 @@ extern const int kColorMap24bitBase;
 
 @property(nonatomic, assign) BOOL dimOnlyText;
 @property(nonatomic, assign) double dimmingAmount;
+// Gray level that dimming moves colors toward. 0.5 is the classic neutral gray; 0 fades to black
+// and 1 fades to white, like a translucent shade over the pane. Not used when dimOnlyText is on.
+@property(nonatomic, assign) double dimmingGrayLevel;
 @property(nonatomic, assign) double mutingAmount;
 @property(nonatomic, assign) id<iTermColorMapDelegate> delegate;
 @property(nonatomic, assign) double minimumContrast;

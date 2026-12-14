@@ -67,6 +67,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, readonly) NSDictionary<NSString *, id> *terminfoValues;
 @property (nonatomic, readonly) BOOL alertOnNextMark;
 @property (nonatomic, readonly) double dimmingAmount;
+@property (nonatomic, readonly) double dimmingGrayLevel;
 @property (nonatomic, readonly) BOOL publishing;
 @property (nonatomic, readonly) BOOL terminalCanChangeBlink;
 @property (nonatomic, strong, readonly, nullable) NSNumber *desiredComposerRows;
@@ -145,6 +146,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSDictionary *terminalValuesDigest;  // Used to tell if terminfoValues needs to be updated.
 @property (nonatomic, readwrite) BOOL alertOnNextMark;
 @property (nonatomic, readwrite) double dimmingAmount;
+@property (nonatomic, readwrite) double dimmingGrayLevel;
 @property (nonatomic, readwrite) BOOL publishing;
 @property (nonatomic, readwrite) BOOL terminalCanChangeBlink;
 @property (nonatomic, strong, readwrite, nullable) NSNumber *desiredComposerRows;

@@ -132,6 +132,7 @@ NSString *const kPreferenceKeyFlashTabBarInFullscreen = @"FlashTabBarInFullscree
 NSString *const kPreferenceKeyShowWindowNumber = @"WindowNumber";
 NSString *const kPreferenceKeyDimOnlyText = @"DimOnlyText";
 NSString *const kPreferenceKeyDimmingAmount = @"SplitPaneDimmingAmount";
+NSString *const kPreferenceKeyDimmingTint = @"DimmingTint";
 NSString *const kPreferenceKeyDimInactiveSplitPanes = @"DimInactiveSplitPanes";
 NSString *const kPreferenceKeyShowWindowBorder = @"UseBorder";
 NSString *const kPreferenceKeyHideScrollbar = @"HideScrollbar";
@@ -851,6 +852,7 @@ static void iTermPreferencesRefreshFastCachesForKey(NSString *key);
                   kPreferenceKeyShowWindowNumber: @YES,
                   kPreferenceKeyDimOnlyText: @NO,
                   kPreferenceKeyDimmingAmount: @0.4,
+                  kPreferenceKeyDimmingTint: @(iTermDimmingTintGray),
                   kPreferenceKeyDimInactiveSplitPanes: @YES,
                   kPreferenceKeyShowWindowBorder: @NO,
                   kPreferenceKeyHideScrollbar: @NO,
@@ -1455,6 +1457,24 @@ FAST_INT_ACCESSOR(topBottomMargins, kPreferenceKeyTopBottomMargins)
 
 FAST_BOOL_ACCESSOR(perPaneBackgroundImage, kPreferenceKeyPerPaneBackgroundImage)
 FAST_DOUBLE_ACCESSOR(splitPaneDimmingAmount, kPreferenceKeyDimmingAmount)
+FAST_INT_ACCESSOR(dimmingTint, kPreferenceKeyDimmingTint)
+
++ (double)dimmingGrayLevel {
+    switch ((iTermDimmingTint)[self dimmingTint]) {
+        case iTermDimmingTintBlack:
+            return 0;
+        case iTermDimmingTintWhite:
+            return 1;
+        case iTermDimmingTintTransparent:
+        case iTermDimmingTintGray:
+            break;
+    }
+    return 0.5;
+}
+
++ (BOOL)dimmingIsTransparent {
+    return [self dimmingTint] == iTermDimmingTintTransparent;
+}
 FAST_BOOL_ACCESSOR(dimBackgroundWindows, kPreferenceKeyDimBackgroundWindows)
 
 @end

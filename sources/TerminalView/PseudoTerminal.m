@@ -11096,6 +11096,10 @@ static CGFloat iTermDimmingAmount(PSMTabBarControl *tabView) {
     if ([iTermPreferences dimOnlyText]) {
         return 0;
     }
+    if ([iTermPreferences dimmingIsTransparent]) {
+        // The tab bar follows the current session's alpha instead of changing color.
+        return 0;
+    }
     CGFloat value = [iTermPreferences splitPaneDimmingAmount];
     CGFloat clamped = MAX(MIN(0.9, value), 0);
     return clamped;
@@ -11158,6 +11162,8 @@ static CGFloat iTermDimmingAmount(PSMTabBarControl *tabView) {
         }
     } else if ([option isEqualToString:PSMTabBarControlOptionDimmingAmount]) {
         return @(iTermDimmingAmount(tabView));
+    } else if ([option isEqualToString:PSMTabBarControlOptionDimmingGrayLevel]) {
+        return @([iTermPreferences dimmingGrayLevel]);
     } else if ([option isEqualToString:PSMTabBarControlOptionMinimalStyleTreatLeftInsetAsPartOfFirstTab]) {
         return @([iTermAdvancedSettingsModel minimalTabStyleTreatLeftInsetAsPartOfFirstTab]);
     } else if ([option isEqualToString:PSMTabBarControlOptionMinimumSpaceForLabel]) {

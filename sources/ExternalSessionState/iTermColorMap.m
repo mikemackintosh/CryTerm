@@ -107,6 +107,7 @@ const int kColorMapAnsiBrightModifier = 8;
         _map = [[NSMutableDictionary alloc] init];
         _fastMap = [[NSMutableDictionary alloc] init];
         _faintTextAlpha = MAX(kMinimumFaintTextAlpha, 0.5);
+        _dimmingGrayLevel = 0.5;
     }
     return self;
 }
@@ -115,6 +116,15 @@ const int kColorMapAnsiBrightModifier = 8;
     _generation += 1;
     _dimmingAmount = dimmingAmount;
     [self.delegate colorMap:self dimmingAmountDidChangeTo:dimmingAmount];
+}
+
+- (void)setDimmingGrayLevel:(double)dimmingGrayLevel {
+    if (_dimmingGrayLevel == dimmingGrayLevel) {
+        return;
+    }
+    _generation += 1;
+    _dimmingGrayLevel = dimmingGrayLevel;
+    [self.delegate colorMap:self dimmingAmountDidChangeTo:_dimmingAmount];
 }
 
 - (void)setMutingAmount:(double)mutingAmount {
@@ -352,7 +362,7 @@ const int kColorMapAnsiBrightModifier = 8;
     CGFloat dimmedRgb[4];
     CGFloat grayRgb[] = { _backgroundBrightness, _backgroundBrightness, _backgroundBrightness };
     if (!_dimOnlyText) {
-        grayRgb[0] = grayRgb[1] = grayRgb[2] = 0.5;
+        grayRgb[0] = grayRgb[1] = grayRgb[2] = _dimmingGrayLevel;
     }
     [iTermColorMap getComponents:dimmedRgb
            byAveragingComponents:mutedRgb
@@ -426,6 +436,7 @@ const int kColorMapAnsiBrightModifier = 8;
 + (NSColor *)dimmedTextColor:(NSColor *)color
         backgroundBrightness:(CGFloat)backgroundBrightness
                dimmingAmount:(CGFloat)dimmingAmount
+            dimmingGrayLevel:(CGFloat)dimmingGrayLevel
                  dimOnlyText:(BOOL)dimOnlyText {
     CGFloat components[4];
     [color getComponents:components];
@@ -433,7 +444,7 @@ const int kColorMapAnsiBrightModifier = 8;
     CGFloat dimmedRgb[4];
     CGFloat grayRgb[] = { backgroundBrightness, backgroundBrightness, backgroundBrightness };
     if (!dimOnlyText) {
-        grayRgb[0] = grayRgb[1] = grayRgb[2] = 0.5;
+        grayRgb[0] = grayRgb[1] = grayRgb[2] = dimmingGrayLevel;
     }
     [iTermColorMap getComponents:dimmedRgb
            byAveragingComponents:components
@@ -459,13 +470,15 @@ const int kColorMapAnsiBrightModifier = 8;
     return [iTermColorMap dimmedTextColor:color
                      backgroundBrightness:_backgroundBrightness
                             dimmingAmount:_dimmingAmount
+                         dimmingGrayLevel:_dimmingGrayLevel
                               dimOnlyText:_dimOnlyText];
 }
 
 - (vector_float4)fastProcessedBackgroundColorForBackgroundColor:(vector_float4)backgroundColor {
     vector_float4 defaultBackgroundComponents = [self fastColorForKey:kColorMapBackground];
     const vector_float4 mutedRgb = [self fastAverageComponents:backgroundColor with:defaultBackgroundComponents alpha:_mutingAmount];
-    vector_float4 grayRgb = { 0.5, 0.5, 0.5, 1 };
+    const float grayLevel = (float)_dimmingGrayLevel;
+    vector_float4 grayRgb = { grayLevel, grayLevel, grayLevel, 1 };
 
     BOOL shouldDim = !_dimOnlyText && _dimmingAmount > 0;
     // If dimOnlyText is set then text and non-default background colors get dimmed toward black.
@@ -525,7 +538,7 @@ const int kColorMapAnsiBrightModifier = 8;
                            alpha:_mutingAmount];
 
     CGFloat dimmedRgb[4];
-    CGFloat grayRgb[] = { 0.5, 0.5, 0.5 };
+    CGFloat grayRgb[] = { _dimmingGrayLevel, _dimmingGrayLevel, _dimmingGrayLevel };
     BOOL shouldDim = !_dimOnlyText && _dimmingAmount > 0;
     // If dimOnlyText is set then text and non-default background colors get dimmed toward black.
     if (_dimOnlyText) {
@@ -692,6 +705,7 @@ const int kColorMapAnsiBrightModifier = 8;
 
     other->_dimOnlyText = _dimOnlyText;
     other->_dimmingAmount = _dimmingAmount;
+    other->_dimmingGrayLevel = _dimmingGrayLevel;
 
     other->_mutingAmount = _mutingAmount;
 

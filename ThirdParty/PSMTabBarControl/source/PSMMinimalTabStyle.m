@@ -246,10 +246,13 @@ static CGFloat PSMWeightedAverage(CGFloat l, CGFloat u, CGFloat w) {
     const CGFloat dimmingAmount = [[self.tabBar.delegate tabView:self.tabBar
                                                    valueOfOption:PSMTabBarControlOptionDimmingAmount] doubleValue];
     if (dimmingAmount > 0) {
+        NSNumber *grayLevelNumber = [self.tabBar.delegate tabView:self.tabBar
+                                                    valueOfOption:PSMTabBarControlOptionDimmingGrayLevel];
+        const CGFloat grayLevel = grayLevelNumber ? grayLevelNumber.doubleValue : 0.5;
         CGFloat components[4];
         [color getComponents:components];
         for (int i = 0; i < 3; i++) {
-            components[i] = dimmingAmount * 0.5 + (1 - dimmingAmount) * components[i];
+            components[i] = dimmingAmount * grayLevel + (1 - dimmingAmount) * components[i];
         }
         return [NSColor colorWithColorSpace:color.colorSpace components:components count:4];
     }

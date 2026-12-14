@@ -50,6 +50,7 @@
 @property (nonatomic, copy, readwrite) NSDictionary<NSString *, id> *terminfoValues;
 @property (nonatomic, readwrite) BOOL alertOnNextMark;
 @property (nonatomic, readwrite) double dimmingAmount;
+@property (nonatomic, readwrite) double dimmingGrayLevel;
 @property (nonatomic, readwrite) BOOL publishing;
 @property (nonatomic, readwrite) BOOL terminalCanChangeBlink;
 @property (nonatomic, strong, readwrite, nullable) NSNumber *desiredComposerRows;
@@ -109,6 +110,7 @@
 @synthesize loggingEnabled = _loggingEnabled;
 @synthesize alertOnNextMark = _alertOnNextMark;
 @synthesize dimmingAmount = _dimmingAmount;
+@synthesize dimmingGrayLevel = _dimmingGrayLevel;
 @synthesize publishing = _publishing;
 @synthesize terminalCanChangeBlink = _terminalCanChangeBlink;
 @synthesize desiredComposerRows = _desiredComposerRows;
@@ -172,6 +174,7 @@
         _terminfoValues = other.terminfoValues;
         _alertOnNextMark = other.alertOnNextMark;
         _dimmingAmount = other.dimmingAmount;
+        _dimmingGrayLevel = other.dimmingGrayLevel;
         _publishing = other.publishing;
         _terminalCanChangeBlink = other.terminalCanChangeBlink;
         _desiredComposerRows = other.desiredComposerRows;
@@ -243,6 +246,7 @@
                             @"terminfoValues": _terminfoValues ?: @"",
                             @"alertOnNextMark": @(_alertOnNextMark),
                             @"dimmingAmount": @(_dimmingAmount),
+                            @"dimmingGrayLevel": @(_dimmingGrayLevel),
                             @"publishing": @(_publishing),
                             @"terminalCanChangeBlink": @(_terminalCanChangeBlink),
                             @"desiredComposerRows": _desiredComposerRows ?: [NSNull null],
@@ -317,6 +321,7 @@
 @dynamic terminfoValues;
 @dynamic alertOnNextMark;
 @dynamic dimmingAmount;
+@dynamic dimmingGrayLevel;
 @dynamic publishing;
 @dynamic terminalCanChangeBlink;
 @dynamic desiredComposerRows;

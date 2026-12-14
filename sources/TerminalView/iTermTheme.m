@@ -336,13 +336,13 @@
                 return color;
             }
         }
-        if (inactive && !dimOnlyText) {
+        if (inactive && !dimOnlyText && ![iTermPreferences dimmingIsTransparent]) {
             if (PSMShouldExtendTransparencyIntoMinimalTabBar()) {
                 return [[color colorDimmedBy:adjustedDimmingAmount
-                            towardsGrayLevel:0.5] colorWithAlphaComponent:transparencyAlpha];
+                            towardsGrayLevel:[iTermPreferences dimmingGrayLevel]] colorWithAlphaComponent:transparencyAlpha];
             } else {
                 return [color colorDimmedBy:adjustedDimmingAmount
-                           towardsGrayLevel:0.5];
+                           towardsGrayLevel:[iTermPreferences dimmingGrayLevel]];
             }
         } else {
             if (PSMShouldExtendTransparencyIntoMinimalTabBar()) {

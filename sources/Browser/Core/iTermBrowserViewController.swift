@@ -418,7 +418,7 @@ extension iTermBrowserViewController {
         }
         set {
             shadeView.isHidden = newValue < 0.01
-            shadeView.color = .init(white: 0.5, alpha: newValue)
+            shadeView.color = .init(white: iTermPreferences.dimmingGrayLevel(), alpha: newValue)
         }
     }
 

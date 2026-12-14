@@ -2267,7 +2267,7 @@ static NSString *iTermStringForEventPhase(NSEventPhase eventPhase) {
 }
 
 - (NSColor *)defaultBackgroundColor {
-    CGFloat alpha = [self useTransparency] ? 1 - _transparency : 1;
+    const CGFloat alpha = [self transparencyAlpha];
     return [[_colorMap processedBackgroundColorForBackgroundColor:[_colorMap colorForKey:kColorMapBackground]] colorWithAlphaComponent:alpha];
 }
 
@@ -2782,7 +2782,20 @@ static NSString *iTermStringForEventPhase(NSEventPhase eventPhase) {
     if (self.window.isKeyWindow && [iTermPreferences boolForKey:kPreferenceKeyDisableTransparencyForKeyWindow]) {
         return 1;
     }
-    return [self useTransparency] ? 1.0 - _transparency : 1.0;
+    if (![self useTransparency]) {
+        return 1;
+    }
+    // Keep a little opacity: a fully transparent window can't be clicked on.
+    return MAX(0.1, (1.0 - _transparency) * (1.0 - _dimmingTransparency));
+}
+
+- (void)setDimmingTransparency:(double)dimmingTransparency {
+    if (_dimmingTransparency == dimmingTransparency) {
+        return;
+    }
+    _dimmingTransparency = dimmingTransparency;
+    [self requestDelegateRedraw];
+    [_delegate textViewTransparencyDidChange];
 }
 
 #pragma mark - Focus

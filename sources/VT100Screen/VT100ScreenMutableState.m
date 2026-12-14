@@ -622,7 +622,8 @@ static BOOL sOSC7DisabledWarningShown;
             @"minimumContrast",
             @"faintTextAlpha",
             @"mutingAmount",
-            @"dimmingAmount"
+            @"dimmingAmount",
+            @"dimmingGrayLevel"
         ]];
     });
     if ([dirty intersectsSet:colorMapKeyPaths]) {
@@ -635,6 +636,7 @@ static BOOL sOSC7DisabledWarningShown;
             colorMap.minimumContrast = config.minimumContrast;
             colorMap.mutingAmount = config.mutingAmount;
             colorMap.dimmingAmount = config.dimmingAmount;
+            colorMap.dimmingGrayLevel = config.dimmingGrayLevel;
             colorMap.faintTextAlpha = config.faintTextAlpha;
         }];
     }

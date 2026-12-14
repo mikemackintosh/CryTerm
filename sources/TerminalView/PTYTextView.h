@@ -578,6 +578,10 @@ typedef void (^PTYTextViewDrawingHookBlock)(iTermTextDrawingHelper *);
 
 @property (nonatomic, readonly) double transparencyAlpha;
 
+// Extra transparency in 0-1 applied on top of the profile's, used when inactive panes are
+// dimmed by becoming see-through. 0 means none.
+@property (nonatomic) double dimmingTransparency;
+
 // Is the cursor eligible to blink?
 @property (nonatomic, readonly) BOOL isCursorBlinking;
 
