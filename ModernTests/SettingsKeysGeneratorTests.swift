@@ -23,10 +23,8 @@ final class SettingsKeysGeneratorTests: XCTestCase {
 
     /// Deprecated global settings, which get no typed key. (Each has a _Deprecated or
     /// “Deprecated” constant in iTermPreferences.m.)
-    private static let deprecatedKeys: Set<String> = [
-        "Control", "HideTabCloseButton", "HotKeyBookmark", "HotKeyTogglesWindow", "HotkeyAutoHides",
-        "JobName", "RememberWindowPositions", "ShowBookmarkName", "SmartPlacement", "TabStyle",
-    ]
+    // CryTerm removed the deprecated global settings, so there are none to leave out.
+    private static let deprecatedKeys: Set<String> = []
 
     /// Types for keys whose type can't be inferred from a default value, or whose default is
     /// written as a different type than the setting is stored as.

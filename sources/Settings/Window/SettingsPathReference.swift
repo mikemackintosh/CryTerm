@@ -171,7 +171,6 @@ extension SettingsPathReference {
     /// it loads, so the path goes in only when a description is shown.
     static let advancedSettingDescriptionReferences: [String: SettingsPathReference] = [
         // Localization unneeded
-        "HotkeyWindowFloatsAboveOtherWindows": .hotkeyWindowPinned,
         // Localization unneeded
         "ZippyTextDrawing": .ligatures,
         // Localization unneeded

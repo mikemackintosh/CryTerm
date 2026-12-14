@@ -194,14 +194,6 @@ enum BindingTestTables {
             "no -version on iTermApplication or NSApplication; same as name: possibly answered outside key-value coding, unconfirmed",
         "iTerm2.sdef|propertyKey|class tab|currentSession":
             "not a defect: PTYTab+Scripting.m overrides -valueForKey: and answers currentSession there, which the runtime check cannot see",
-        "iTerm2.sdef|propertyKey|class window|scriptFrame":
-            "defect: the deprecated window property “frame” (added to the sdef in 2a55712c1, 2015) was never implemented; no -scriptFrame anywhere",
-        "iTerm2.sdef|propertyKey|class window|scriptOrigin":
-            "defect: the deprecated window property “origin” was never implemented; no -scriptOrigin anywhere",
-        "iTerm2.sdef|propertyKey|class window|scriptPosition":
-            "defect: the deprecated window property “position” was never implemented; no -scriptPosition anywhere",
-        "iTerm2.sdef|propertyKey|class window|scriptSize":
-            "defect: the deprecated window property “size” was never implemented; no -scriptSize anywhere",
         "SearchableComboListView/SearchableComboView/SearchableComboView.xib|customClass|-2|iTerm2SharedARC.SearchableComboListViewController":
             "stale module in the xib: the File's Owner hint names module iTerm2SharedARC but the class is compiled into SearchableComboListView. A placeholder is never instantiated and the real owner is passed in, so this is harmless at run time, but its outlets and actions go unchecked here",
         "SearchableComboListView/SearchableComboView/SearchableComboView.xib|outlet|vP3-ph-tDM|tableView":

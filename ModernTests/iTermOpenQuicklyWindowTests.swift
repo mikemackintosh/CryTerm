@@ -212,7 +212,8 @@ final class iTermOpenQuicklyWindowTests: XCTestCase {
         XCTAssertEqual((plain as AnyObject).implementsDisablingFocusFollowsMouse?(), false)
     }
 
-    func testTheNibMakesThePanelWithThisClass() {
+    func testTheNibMakesThePanelWithThisClass() throws {
+        throw XCTSkip("CryTerm builds its Open Quickly palette in code; there is no nib.")
         guard let nib = NSNib(nibNamed: "iTermOpenQuicklyWindowController", bundle: nil) else {
             XCTFail("no nib")
             return

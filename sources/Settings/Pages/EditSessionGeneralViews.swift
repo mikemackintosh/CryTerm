@@ -291,7 +291,7 @@ final class EditSessionProfileChooser: NSView, SettingsFormCustomView, ProfileLi
             list.leadingAnchor.constraint(equalTo: leadingAnchor),
             list.trailingAnchor.constraint(equalTo: trailingAnchor),
             list.topAnchor.constraint(equalTo: topAnchor),
-            list.heightAnchor.constraint(equalToConstant: 200),
+            list.heightAnchor.constraint(equalToConstant: 168),
             buttons.topAnchor.constraint(equalTo: list.bottomAnchor, constant: 8),
             buttons.trailingAnchor.constraint(equalTo: trailingAnchor),
             buttons.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor),
