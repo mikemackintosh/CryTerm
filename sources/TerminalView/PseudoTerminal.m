@@ -3,13 +3,11 @@
 #import "PseudoTerminal+WindowStyle.h"
 #import "PseudoTerminal.h"
 
-#import "CaptureTrigger.h"
 #import "CapturedOutput.h"
 #import "ColorsMenuItemView.h"
 #import "CommandHistoryPopup.h"
 #import "Coprocess.h"
 #import "DirectoriesPopup.h"
-#import "FakeWindow.h"
 #import "FutureMethods.h"
 #import "FutureMethods.h"
 #import "ITAddressBookMgr.h"
@@ -20,7 +18,6 @@
 #import "NSDate+iTerm.h"
 #import "NSEvent+iTerm.h"
 #import "NSImage+iTerm.h"
-#import "NSResponder+iTerm.h"
 #import "NSScreen+iTerm.h"
 #import "NSScreen+iTerm.h"
 #import "NSScroller+iTerm.h"
@@ -51,23 +48,21 @@
 #import "PasteboardHistory.h"
 #import "PopupModel.h"
 #import "PopupWindow.h"
-#import "PreferencePanel.h"
 #import "PseudoTerminalRestorer.h"
 #import "SessionView.h"
 #import "SplitPanel.h"
-#import "TemporaryNumberAllocator.h"
 #import "TmuxControllerRegistry.h"
 #import "TmuxDashboardController.h"
 #import "TmuxLayoutParser.h"
 #import "ToolCapturedOutputView.h"
 #import "ToolCommandHistoryView.h"
 #import "ToolDirectoriesView.h"
-#import "ToolJobs.h"
 #import "VT100RemoteHost.h"
 #import "VT100Screen.h"
 #import "VT100ScreenMutableState.h"
 #import "VT100ScreenMutableState+Resizing.h"
 #import "VT100Terminal.h"
+#import "iTermExpressionParser.h"
 #import "iTerm.h"
 #import "iTermAPIHelper.h"
 #import "iTermAboutWindow.h"
@@ -85,6 +80,7 @@
 #import "iTermCommandHistoryEntryMO+Additions.h"
 #import "iTermController.h"
 #import "iTermEncoderAdapter.h"
+#import "iTermExpressionEvaluator.h"
 #import "iTermFindCursorView.h"
 #import "iTermFindDriver.h"
 #import "iTermFindPasteboard.h"
@@ -100,7 +96,6 @@
 #import "iTermNotificationCenter.h"
 #import "iTermNotificationController.h"
 #import "iTermObject.h"
-#import "iTermOpenQuicklyWindow.h"
 #import "iTermOrderEnforcer.h"
 #import "iTermPasswordManagerWindowController.h"
 #import "iTermPreferences.h"
@@ -125,21 +120,17 @@
 #import "iTermSwiftyString.h"
 #import "iTermSwiftyStringGraph.h"
 #import "iTermSystemVersion.h"
-#import "iTermTabBarAccessoryViewController.h"
 #import "iTermTabBarControlView.h"
 #import "iTermTheme.h"
 #import "iTermToolSnippets.h"
 #import "iTermToolbeltView.h"
-#import "iTermTouchBarButton.h"
 #import "iTermUserDefaults.h"
 #import "iTermVariableReference.h"
-#import "iTermVariableScope+Global.h"
 #import "iTermVariableScope+Session.h"
 #import "iTermVariableScope+Tab.h"
 #import "iTermVariableScope+Window.h"
 #import "iTermVariableScope.h"
 #import "iTermWarning.h"
-#import "iTermWindowHacks.h"
 #import "iTermWindowOcclusionChangeMonitor.h"
 #import "iTermWindowShortcutLabelTitlebarAccessoryViewController.h"
 #include "iTermFileDescriptorClient.h"
@@ -150,7 +141,7 @@
 
 // Declared here rather than in PseudoTerminal+Private.h because the generated
 // Swift header cannot be imported from a header that the bridging header pulls in.
-@interface PseudoTerminal () <iTermWindowLocationLockControllerDelegate>
+@interface PseudoTerminal () <iTermTabViewReplacementProviding, iTermWindowLocationLockControllerDelegate>
 @end
 
 @class QLPreviewPanel;
@@ -167,7 +158,7 @@ NSString *const iTermDidCreateTerminalWindowNotification = @"iTermDidCreateTermi
 // When present in an -openTabWithArrangement: options dictionary, gives the
 // index at which the new tab should be inserted, overriding the automatic
 // placement that otherwise honors kPreferenceKeyNewTabsOpenAtEndOfTabBar.
-static NSString *const iTermOpenTabArrangementInsertionIndexKey = @"iTermOpenTabArrangementInsertionIndex";
+NSString *const iTermOpenTabArrangementInsertionIndexKey = @"iTermOpenTabArrangementInsertionIndex";
 
 #define PtyLog DLog
 
@@ -190,12 +181,14 @@ NSString *const TERMINAL_ARRANGEMENT_SAVED_WINDOW_TYPE = @"Saved Window Type";  
 NSString *const TERMINAL_ARRANGEMENT_SELECTED_TAB_INDEX = @"Selected Tab Index";
 NSString *const TERMINAL_ARRANGEMENT_SCREEN_INDEX = @"Screen";
 NSString *const TERMINAL_ARRANGEMENT_HIDE_AFTER_OPENING = @"Hide After Opening";
+NSString *const TERMINAL_ARRANGEMENT_TAB_BAR_ORDER = @"Tab Bar Order";
 NSString *const TERMINAL_ARRANGEMENT_DESIRED_COLUMNS = @"Desired Columns";
 NSString *const TERMINAL_ARRANGEMENT_DESIRED_ROWS = @"Desired Rows";
 NSString *const TERMINAL_ARRANGEMENT_DESIRED_SCREEN_HEIGHT_PERCENTAGE = @"Desired Screen Height Percentage";
 NSString *const TERMINAL_ARRANGEMENT_DESIRED_SCREEN_WIDTH_PERCENTAGE = @"Desired Screen Width Percentage";
 NSString *const TERMINAL_ARRANGEMENT_IS_HOTKEY_WINDOW = @"Is Hotkey Window";
 NSString *const TERMINAL_ARRANGEMENT_INITIAL_PROFILE = @"Initial Profile";  // Optional
+NSString *const iTermTabContentFollowedProfileGUIDKey = @"Rich Tab Content Profile GUID";
 NSString *const TERMINAL_GUID = @"TerminalGuid";
 NSString *const TERMINAL_ARRANGEMENT_HAS_TOOLBELT = @"Has Toolbelt";
 NSString *const TERMINAL_ARRANGEMENT_HIDING_TOOLBELT_SHOULD_RESIZE_WINDOW = @"Hiding Toolbelt Should Resize Window";
@@ -255,7 +248,6 @@ typedef NS_ENUM(int, iTermShouldHaveTitleSeparator) {
     iTermGraphCodable,
     iTermObject,
     iTermRestorableWindowController,
-    iTermSessionRestorationStatusProtocol,
     iTermTabBarControlViewDelegate,
     iTermPasswordManagerDelegate,
     iTermUniquelyIdentifiable,
@@ -302,9 +294,65 @@ typedef NS_ENUM(int, iTermShouldHaveTitleSeparator) {
 
 @implementation PseudoTerminal {
 
+    // Rich tab content. The window follows the profile it was created with,
+    // found by the GUID under iTermTabContentFollowedProfileGUIDKey in
+    // _tabContentProfile, which also holds a copy of that profile's values
+    // for when the profile no longer exists.
+    NSDictionary *_tabContentProfile;
+    iTermTabContentConfiguration *_tabContentConfiguration;
+    // Sizing lines for collapsed tab group chips, for _tabContentConfiguration.
+    NSArray<PSMTabRichLine *> *_tabGroupSizingLines;
+    BOOL _tabGroupSizingLinesValid;
+    // The search field atop a vertical tab bar, made when first needed.
+    iTermTabBarSearchController *_tabBarSearch;
+    // Selections that keep focus in the search field (see
+    // -selectTabViewItemKeepingSearchFieldFocus:), and the one after the
+    // selected tab is removed.
+    NSInteger _tabBarSearchFieldKeepsFocus;
+    // The uniqueId of the tab -tabView:didSelectTabViewItem: last saw, so a
+    // tab reselected after a move isn't taken for going to a new one.
+    int _uniqueIdOfTabAtLastDidSelect;
+    // A hidden tab was selected during a drag, as when the only shown tab is
+    // dragged out. The search ends when the drag does, if it's still hidden.
+    BOOL _endTabBarSearchAfterDrag;
+    // The uniqueId of a tab the user renamed during a search, or 0. Its new
+    // title arrives later; if it doesn't match, the search ends then.
+    int _uniqueIdOfTabRenamedDuringSearch;
+    // That tab's label when it was renamed, so title updates before the new
+    // title arrives are ignored.
+    NSString *_labelOfTabRenamedDuringSearch;
+    // The searched texts of each tab (by uniqueId) as last applied to the tab
+    // bar. While the pointer is over the bar, searching uses these, so tabs
+    // don't come and go under it; text changes wait until it leaves.
+    NSMutableDictionary<NSNumber *, NSArray<NSString *> *> *_tabBarSearchTextSnapshot;
+    // A text change waited for the pointer to leave the bar.
+    BOOL _tabBarSearchTextsChangedUnderPointer;
+    // The order a vertical tab bar shows tabs in (see TabBarOrder).
+    iTermTabBarOrderController *_tabBarOrder;
+    // The headings the sorted bar shows, by identifier, as last applied.
+    NSDictionary<NSString *, iTermTabBarOrderSection *> *_tabBarOrderSections;
+    // Whether the bar was last given a sorted order.
+    BOOL _tabBarWasSorted;
+    // While -removeTab: runs, the tabs in the order the bar showed them when
+    // it began. Terminating the closing tab's sessions clears their statuses,
+    // which re-sorts the bar before the tab that replaces it is chosen.
+    NSArray<PTYTab *> *_tabsInShortcutOrderBeforeRemoval;
+    // An update for the order becoming unavailable is queued.
+    BOOL _tabBarOrderUnavailableUpdatePending;
+    BOOL _tabBarSearchFieldKeepsFocusForRemoval;
+    // The tabs a swipe in progress goes among, fixed when it begins.
+    NSArray<PTYTab *> *_swipeTabs;
+    // Coalesces re-filtering while a search is active.
+    BOOL _tabBarSearchUpdatePending;
+
     // Reentrancy guard for -enforceTabGroupContiguityInvariant (it reorders
     // tabs, which can funnel back through reorder plumbing).
     BOOL _enforcingTabGroupContiguity;
+
+    // YES while -restoreTabsFromArrangement: adds tabs. The nesting-depth repair
+    // runs once at the end so a bad saved arrangement is logged as such rather
+    // than as a reorder that broke the rule.
+    BOOL _restoringTabsFromArrangement;
 
     // Nonzero while a batch operation (duplicate, whole-group move/tear-off,
     // reorder) transiently selects tabs: auto-selecting a collapsed member would
@@ -623,6 +671,8 @@ typedef NS_ENUM(int, iTermShouldHaveTitleSeparator) {
                            hotkeyWindowType:(iTermHotkeyWindowType)hotkeyWindowType
                                     profile:(Profile *)profile {
     _initialProfile = [[PseudoTerminal expurgatedInitialProfile:profile] retain];
+    _tabContentProfile = [[PseudoTerminal tabContentProfileFromProfile:profile ?: @{}] retain];
+    [self loadTabContentConfiguration];
     const BOOL disableAutoFrame = [_initialProfile[KEY_DISABLE_AUTO_FRAME] boolValue];
     _windowPositioner = [[iTermWindowInitialPositioner alloc] initWithScreenNumberFromFirstProfile:screenNumber
                                                                                   disableAutoFrame:disableAutoFrame
@@ -841,6 +891,12 @@ typedef NS_ENUM(int, iTermShouldHaveTitleSeparator) {
                                              selector:@selector(refreshTerminal:)
                                                  name:kRefreshTerminalNotification
                                                object:nil];
+    // A collapsed tab group's chip shows its most urgent member's icon, and
+    // statuses are ranked by these priorities.
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(statusPrioritiesDidChange:)
+                                                 name:iTermStatusPrioritySettings.didChangeNotification
+                                               object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(scrollerStyleDidChange:)
                                                  name:@"NSPreferredScrollerStyleDidChangeNotification"
@@ -921,7 +977,7 @@ typedef NS_ENUM(int, iTermShouldHaveTitleSeparator) {
     _shortcutAccessoryViewController.ordinal = number_ + 1;
     _shortcutAccessoryViewController.titlebarStyle = [iTermWindowShortcutLabelTitlebarAccessoryViewController titlebarStyleForWindowType:self.windowType];
 
-    RLog(@"Creating window with profile:%@", profile);
+    RLog(@"Creating window with profile:%@", RLogRedact(profile, @"[profile]"));
     DLog(@"%@\n%@", self, [NSThread callStackSymbols]);
     if ([iTermProfilePreferences boolForKey:KEY_USE_CUSTOM_WINDOW_TITLE inProfile:profile]) {
         NSString *override = [iTermProfilePreferences stringForKey:KEY_CUSTOM_WINDOW_TITLE inProfile:profile];
@@ -1145,6 +1201,10 @@ ITERM_WEAKLY_REFERENCEABLE
     }
     [self cleanUpTabColorPicker];
     [_broadcastInputHelper release];
+    [_labelOfTabRenamedDuringSearch release];
+    [_tabBarSearchTextSnapshot release];
+    [_tabBarOrder release];
+    [_tabBarOrderSections release];
     [_windowPositioner release];
     [_locationLockController release];
     [autocompleteView shutdown];
@@ -1172,7 +1232,12 @@ ITERM_WEAKLY_REFERENCEABLE
     [_scope release];
     [_userVariables release];
     [_windowTitleOverrideSwiftyString release];
+    [_tabBarSearch release];
+    [_swipeTabs release];
     [_initialProfile release];
+    [_tabContentProfile release];
+    [_tabContentConfiguration release];
+    [_tabGroupSizingLines release];
     [_toggleFullScreenModeCompletionBlocks release];
     [_currentTabTitleTextFieldDelegate release];
     [_methods release];
@@ -1438,6 +1503,23 @@ ITERM_WEAKLY_REFERENCEABLE
     [iTermPreferences setHideTabBarSuppressedDuringDrag:begin];
     [self updateUseMetalInAllTabs];
 
+    if (!begin) {
+        // The pointer may have left the bar during the drag.
+        [self applyTabBarSearchTextChangesHeldBackByPointer];
+        [_tabBarOrder applyChangesHeldBackByPointer];
+    }
+    if (!begin && _endTabBarSearchAfterDrag) {
+        _endTabBarSearchAfterDrag = NO;
+        if ([self tabIsHiddenByTabBarSearch:self.currentTab]) {
+            DLog(@"The drag left a hidden tab selected; end the tab bar search");
+            [self clearTabBarSearch];
+        }
+    }
+    if (!begin && [self isSearchingTabBar]) {
+        // A tab dragged out and back can miss the search's update while its
+        // cell was out of the bar, as when its selection moved elsewhere.
+        [self updateTabGroupsForSearch];
+    }
     // A group drag can leave the tab bar's collapsed-hidden cell flags out of
     // sync with the model: dragging a collapsed group out of the bar lets the
     // _cells<->tabView reconcile re-add its held members as fresh (non-collapsed)
@@ -1701,7 +1783,7 @@ ITERM_WEAKLY_REFERENCEABLE
                                         savedWindowType:savedWindowType
                                              percentage:_percentage
                                                  screen:screen
-                                                profile:self.initialProfile] autorelease];
+                                                profile:[self expurgatedInitialProfile]] autorelease];
     if (term == nil) {
         return nil;
     }
@@ -1896,6 +1978,542 @@ ITERM_WEAKLY_REFERENCEABLE
 
 - (void)tabTitleDidChange:(PTYTab *)tab {
     [self updateTouchBarIfNeeded:NO];
+    [self checkTabRenamedDuringSearch:tab];
+    [self tabBarSearchTextDidChange];
+}
+
+- (void)tabLabelDidChange:(PTYTab *)tab {
+    [self checkTabRenamedDuringSearch:tab];
+    [self tabBarSearchTextDidChange];
+}
+
+#pragma mark - Tab bar search
+
+- (void)attachTabBarSearchField {
+    PSMTabBarControl *control = _contentView.tabBarControl;
+    if (!control) {
+        return;
+    }
+    if (!_tabBarSearch) {
+        _tabBarSearch = [[iTermTabBarSearchController alloc] init];
+        __weak __typeof(self) weakSelf = self;
+        _tabBarSearch.queryDidChange = ^(NSString *query) {
+            [weakSelf tabBarSearchQueryDidChange];
+        };
+        _tabBarSearch.commit = ^{
+            [weakSelf commitTabBarSearch];
+        };
+        _tabBarSearch.cancel = ^{
+            [weakSelf endTabBarSearch];
+        };
+    }
+    if (control.topAccessoryView != _tabBarSearch.accessoryView) {
+        _tabBarSearch.order = [self tabBarOrderController].mode;
+        __weak __typeof(self) weakSelf = self;
+        _tabBarSearch.orderDidChange = ^(iTermTabBarOrderMode mode) {
+            [weakSelf setTabBarOrderMode:mode];
+        };
+        control.topAccessoryBandHeight = iTermTabBarSearchController.bandHeight;
+        control.topAccessoryView = _tabBarSearch.accessoryView;
+        [self updateTabBarSearchFieldAppearance];
+    }
+}
+
+#pragma mark - Tab bar order
+
+- (iTermTabBarSearchController *)tabBarSearchController {
+    return _tabBarSearch;
+}
+
+- (iTermTabBarOrderController *)tabBarOrderController {
+    if (!_tabBarOrder) {
+        _tabBarOrder = [[iTermTabBarOrderController alloc] init];
+        __weak __typeof(self) weakSelf = self;
+        _tabBarOrder.needsUpdate = ^{
+            [weakSelf tabBarOrderNeedsUpdate];
+        };
+        _tabBarOrder.liveTabs = ^NSArray<iTermTabBarOrderLiveTab *> *{
+            return [weakSelf tabBarOrderLiveTabsForTabs:[weakSelf tabsInTabBar]] ?: @[];
+        };
+        _tabBarOrder.pointerIsHolding = ^BOOL{
+            return weakSelf.contentView.tabBarControl.pointerIsHoldingTabs;
+        };
+        _tabBarOrder.isActive = ^BOOL{
+            return [weakSelf tabBarIsSorted] && !weakSelf.window.isMiniaturized;
+        };
+    }
+    return _tabBarOrder;
+}
+
+// The tabs the bar has cells for, in order.
+- (NSArray<PTYTab *> *)tabsInTabBar {
+    return [[self tabs] filteredArrayUsingBlock:^BOOL(PTYTab *aTab) {
+        return aTab.tabViewItem != nil;
+    }];
+}
+
+// Whether the bar shows tabs in an order other than the window's. Like a
+// search, only where it can be seen: a horizontal or hidden bar has no
+// control to change it back.
+- (BOOL)tabBarIsSorted {
+    return (_tabBarOrder.mode != iTermTabBarOrderModeManual &&
+            [self tabBarIsVertical] &&
+            _contentView.tabBarShouldBeVisible);
+}
+
+- (void)setTabBarOrderMode:(iTermTabBarOrderMode)mode {
+    iTermTabBarOrderController *controller = [self tabBarOrderController];
+    if (controller.mode == mode) {
+        return;
+    }
+    RLog(@"Tab bar order changes from %@ to %@", @(controller.mode), @(mode));
+    controller.mode = mode;
+    _tabBarSearch.order = mode;
+    [self updateTabGroupsForSearch];
+    [self invalidateRestorableState];
+}
+
+- (void)restoreTabBarOrderFromArrangement:(NSDictionary *)arrangement {
+    NSNumber *value = [NSNumber castFrom:arrangement[TERMINAL_ARRANGEMENT_TAB_BAR_ORDER]];
+    switch (value.integerValue) {
+        case iTermTabBarOrderModeStatus:
+        case iTermTabBarOrderModeWorkingDirectory:
+            [self setTabBarOrderMode:(iTermTabBarOrderMode)value.integerValue];
+            break;
+        default:
+            break;
+    }
+}
+
+- (NSArray<iTermTabBarOrderLiveTab *> *)tabBarOrderLiveTabsForTabs:(NSArray<PTYTab *> *)tabs {
+    iTermStatusPrioritySettings *settings = [iTermStatusPrioritySettings shared];
+    // Only the directory order needs directories, and finding them isn't free.
+    const BOOL byDirectory = (_tabBarOrder.mode == iTermTabBarOrderModeWorkingDirectory);
+    return [tabs mapWithBlock:^id(PTYTab *aTab) {
+        iTermSessionTabStatus *status = aTab.aggregatedTabStatus;
+        const NSInteger priority = status.hasActiveStatus ? [settings priorityFor:status.statusText] : NSIntegerMax;
+        PTYSession *session = aTab.activeSession;
+        // Moves keep tabs in their groups, which the bar doesn't show but
+        // the window keeps together.
+        NSString *groupKey = aTab.tabGroupID ? [NSString stringWithFormat:@"%@/%@", aTab.nestedTabGroupParentID ?: @"", aTab.tabGroupID] : nil;
+        return [[[iTermTabBarOrderLiveTab alloc] initWithKey:aTab.uniqueId
+                                                      pinned:aTab.isPinned
+                                              statusPriority:priority
+                                                     snoozed:aTab.isSnoozed
+                                                   directory:byDirectory ? session.knownWorkingDirectory : nil
+                                                       group:groupKey] autorelease];
+    }];
+}
+
+// The order for these tabs. Go by what the bar shows: the snapshot while the
+// pointer holds changes back. With `store`, as when applying to the bar,
+// this becomes what the bar shows.
+- (iTermTabBarOrderResult *)tabBarOrderResultForTabs:(NSArray<PTYTab *> *)tabs store:(BOOL)store {
+    iTermTabBarOrderController *controller = [self tabBarOrderController];
+    const BOOL useSnapshot = controller.isHoldingBack || _contentView.tabBarControl.pointerIsHoldingTabs;
+    return [controller resultForTabs:[self tabBarOrderLiveTabsForTabs:tabs]
+                         useSnapshot:useSnapshot
+                               store:store];
+}
+
+- (void)tabBarOrderNeedsUpdate {
+    if (![self tabBarIsSorted]) {
+        return;
+    }
+    DLog(@"Re-sort the tab bar");
+    [self updateTabGroups];
+    [_contentView.tabBarControl updateWithoutAnimation];
+}
+
+// The field sits on the tab bar. The Minimal style draws the bar in the
+// terminal's background color, so match the bar's own buttons, which judge
+// light or dark the same way the bar does. Other styles give no appearance,
+// so the field follows the window.
+- (void)updateTabBarSearchFieldAppearance {
+    NSAppearance *appearance = _contentView.tabBarControl.style.accessoryAppearance;
+    DLog(@"Tab bar search field appearance: %@", appearance.name);
+    _tabBarSearch.accessoryView.appearance = appearance;
+}
+
+// The search changed: show the result at once. Animating each keystroke would
+// restart the collapse animation, so hidden tabs would keep popping back.
+- (void)updateTabGroupsForSearch {
+    if (![self isSearchingTabBar] && ![self tabBarIsSorted] && ![self tabGroupAutoExpandIsSuppressed]) {
+        // The search, or a sorted order, may have just ended. The selected tab may be in a
+        // collapsed group (selecting during a search doesn't expand it),
+        // which must now open, since the selected tab is never in a collapsed
+        // group. Does nothing if it isn't in one.
+        [self expandTabGroupsHidingTab:self.currentTab];
+    }
+    [self updateTabGroups];
+    [_contentView.tabBarControl updateWithoutAnimation];
+}
+
+- (NSString *)tabBarSearchQuery {
+    // Without a visible field there's no search, even before
+    // -tabBarSearchBecameUnavailable clears it. Ask the view, which lays the
+    // bar out: -tabBarShouldBeVisible says YES for any native full screen,
+    // where the bar can be hidden.
+    if (![self tabBarIsVertical] || !_contentView.tabBarShouldBeVisible) {
+        return @"";
+    }
+    return _tabBarSearch.query ?: @"";
+}
+
+// iTermRootTerminalViewDelegate
+- (void)rootTerminalViewDidLayOutHiddenTabBar {
+    [self tabBarSearchBecameUnavailable];
+}
+
+// A horizontal or hidden bar has no search field, so end any search rather
+// than have it come back, with old tabs hidden, when the field does. Later,
+// since this runs during layout.
+- (void)tabBarSearchBecameUnavailable {
+    const BOOL hadFocus = [self tabBarSearchFieldHasFocus];
+    const BOOL searching = _tabBarSearch.query.length > 0;
+    [self tabBarOrderAvailabilityMayHaveChanged];
+    if (!hadFocus && !searching) {
+        return;
+    }
+    DLog(@"Tab bar search became unavailable. Searching=%@ focused=%@", @(searching), @(hadFocus));
+    [_tabBarSearch clear];
+    __weak __typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (searching) {
+            [weakSelf updateTabGroupsForSearch];
+        }
+        if (hadFocus) {
+            // The field is hidden now, so typing would go nowhere.
+            [weakSelf.currentSession takeFocus];
+        }
+    });
+}
+
+// Whether the bar can show its order depends on its position and
+// visibility, which change without telling anyone, as when it flashes in full
+// screen. Layout calls this. If what the bar shows no longer agrees, update
+// it (see -updateTabGroups). Later, since this runs during layout.
+- (void)tabBarOrderAvailabilityMayHaveChanged {
+    const BOOL sorted = [self tabBarIsSorted];
+    if (_tabBarOrderUnavailableUpdatePending || sorted == _tabBarWasSorted) {
+        return;
+    }
+    DLog(@"Tab bar order availability changed; sorted now %@", @(sorted));
+    _tabBarOrderUnavailableUpdatePending = YES;
+    __weak __typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [weakSelf tabBarOrderAvailabilityDidChangeLater];
+    });
+}
+
+- (void)tabBarOrderAvailabilityDidChangeLater {
+    _tabBarOrderUnavailableUpdatePending = NO;
+    [self updateTabGroups];
+    [_contentView.tabBarControl updateWithoutAnimation];
+}
+
+// Select `item` without taking focus from the search field if it has it:
+// Next and Previous Tab from the field step through matches while the user
+// keeps typing.
+- (void)selectTabViewItemKeepingSearchFieldFocus:(NSTabViewItem *)item {
+    [self performKeepingSearchFieldFocus:^{
+        [_contentView.tabView selectTabViewItem:item];
+    }];
+}
+
+- (void)performKeepingSearchFieldFocus:(void (NS_NOESCAPE ^)(void))block {
+    _tabBarSearchFieldKeepsFocus++;
+    @try {
+        block();
+    } @finally {
+        _tabBarSearchFieldKeepsFocus--;
+    }
+}
+
+// iTermTabViewReplacementProviding. Ctrl-Tab goes among the shown tabs, like
+// Next Tab.
+- (NSSet<NSTabViewItem *> *)tabViewItemsToCycleAmongInTabView:(PTYTabView *)tabView {
+    if (![self tabNavigationFollowsSearch]) {
+        return nil;
+    }
+    NSArray<PTYTab *> *tabs = self.tabs;
+    iTermTabBarSearchResult *result = [self tabBarSearchResultForTabs:tabs];
+    NSMutableSet<NSTabViewItem *> *shown = [NSMutableSet set];
+    [tabs enumerateObjectsUsingBlock:^(PTYTab *aTab, NSUInteger idx, BOOL *stop) {
+        if (![result.hidden[idx] boolValue] && aTab.tabViewItem) {
+            [shown addObject:aTab.tabViewItem];
+        }
+    }];
+    return shown;
+}
+
+// PTYTabView finished removing a tab. Whatever selection that caused has
+// happened, so a later one takes focus as usual.
+- (void)tabViewDidFinishRemovingTabViewItem:(PTYTabView *)tabView {
+    _tabBarSearchFieldKeepsFocusForRemoval = NO;
+}
+
+- (BOOL)tabBarSearchFieldHasFocus {
+    NSResponder *responder = self.window.firstResponder;
+    NSSearchField *field = _tabBarSearch.searchField;
+    return field && (responder == field ||
+                     ([responder isKindOfClass:[NSTextView class]] && [(NSTextView *)responder delegate] == (id)field));
+}
+
+// What the search needs to know about a tab. Its texts are only needed while
+// searching, and gathering them isn't free. With `useSnapshot`, its texts are
+// those last applied to the bar (see -tabBarSearchTextsForTab:...). With
+// `store`, as when applying to the bar, what's used becomes the snapshot.
+- (iTermTabBarSearchTab *)tabBarSearchTabForTab:(PTYTab *)tab
+                                 includingTexts:(BOOL)includingTexts
+                                    useSnapshot:(BOOL)useSnapshot
+                                          store:(BOOL)store {
+    NSString *parentID = tab.nestedTabGroupParentID;
+    NSMutableArray<NSString *> *groupNames = [NSMutableArray array];
+    if (includingTexts && tab.tabGroupID) {
+        if (tab.tabGroupName.length) {
+            [groupNames addObject:tab.tabGroupName];
+        }
+        if (parentID && tab.tabGroupParentName.length) {
+            [groupNames addObject:tab.tabGroupParentName];
+        }
+    }
+    NSArray<NSString *> *texts = includingTexts ? [self tabBarSearchTextsForTab:tab
+                                                                     useSnapshot:useSnapshot
+                                                                           store:store] : @[];
+    if ([self tabBarIsSorted]) {
+        // A sorted bar doesn't show groups, so none hides or keeps a tab.
+        // Group names still match.
+        return [[[iTermTabBarSearchTab alloc] initWithTexts:texts
+                                                 groupNames:groupNames
+                                                    groupID:nil
+                                              parentGroupID:nil
+                                                     hidden:NO
+                                            parentCollapsed:NO] autorelease];
+    }
+    return [[[iTermTabBarSearchTab alloc] initWithTexts:texts
+                                             groupNames:groupNames
+                                                groupID:tab.tabGroupID
+                                          parentGroupID:parentID
+                                                 hidden:tab.tabGroupHidden
+                                        parentCollapsed:(parentID != nil && tab.tabGroupParentCollapsed)] autorelease];
+}
+
+// The search applied to these tabs, in order. Only matches are shown, the
+// selected tab too.
+- (iTermTabBarSearchResult *)tabBarSearchResultForTabs:(NSArray<PTYTab *> *)tabs {
+    const BOOL searching = [self isSearchingTabBar];
+    // Go by what the bar shows: the snapshot while the pointer holds changes
+    // back, or while changes it held back haven't been applied yet.
+    const BOOL useSnapshot = searching && (_tabBarSearchTextsChangedUnderPointer ||
+                                           _contentView.tabBarControl.pointerIsHoldingTabs);
+    NSArray<iTermTabBarSearchTab *> *searchTabs = [tabs mapWithBlock:^id(PTYTab *aTab) {
+        return [self tabBarSearchTabForTab:aTab includingTexts:searching useSnapshot:useSnapshot store:NO];
+    }];
+    return [iTermTabBarSearch applyWithQuery:[self tabBarSearchQuery] tabs:searchTabs];
+}
+
+- (void)tabBarSearchQueryDidChange {
+    [self forgetTabRenamedDuringSearch];
+    // A new query goes by what tabs show now, pointer or not.
+    [_tabBarSearchTextSnapshot removeAllObjects];
+    [self updateTabGroupsForSearch];
+}
+
+// A tab arrived (a new one, or one dropped from another window). Only matches
+// are shown, so it could be selected but invisible; end the search so the
+// user sees it. Focus is left alone.
+- (void)endTabBarSearchForArrivingTab {
+    if (![self isSearchingTabBar]) {
+        return;
+    }
+    DLog(@"A tab arrived; end the tab bar search");
+    [self clearTabBarSearch];
+}
+
+- (void)forgetTabRenamedDuringSearch {
+    _uniqueIdOfTabRenamedDuringSearch = 0;
+    [_labelOfTabRenamedDuringSearch release];
+    _labelOfTabRenamedDuringSearch = nil;
+}
+
+// Ends the search without moving focus.
+- (void)clearTabBarSearch {
+    [self forgetTabRenamedDuringSearch];
+    [_tabBarSearchTextSnapshot removeAllObjects];
+    [_tabBarSearch clear];
+    [self updateTabGroupsForSearch];
+}
+
+// An action on the current tab, from the main menu or a shortcut, is about
+// to run. If the search hides the tab, end the search so the user sees the
+// tab it acts on. Not for closing or moving it away: the nearest shown tab
+// takes over then (see -tabView:replacementForRemovedTabViewItem:...).
+- (void)endTabBarSearchIfCurrentTabIsHidden {
+    [self endTabBarSearchIfTabIsHidden:self.currentTab];
+}
+
+- (void)endTabBarSearchIfTabIsHidden:(PTYTab *)tab {
+    if ([self tabIsHiddenByTabBarSearch:tab]) {
+        DLog(@"Acting on %@, which the search hides; end the tab bar search", tab);
+        [self clearTabBarSearch];
+    }
+}
+
+// The user is changing these tabs (renaming or regrouping them) in `block`.
+// If that makes a shown one stop matching, end the search so it doesn't
+// vanish from under them. One the search already hid doesn't count.
+- (void)performUserChangeToTabs:(NSArray<PTYTab *> *)tabs block:(void (NS_NOESCAPE ^)(void))block {
+    NSMutableArray<PTYTab *> *shown = [NSMutableArray array];
+    if ([self isSearchingTabBar]) {
+        for (PTYTab *tab in tabs) {
+            if (![self tabIsHiddenByTabBarSearch:tab]) {
+                [shown addObject:tab];
+            }
+        }
+    }
+    block();
+    for (PTYTab *tab in shown) {
+        if ([self tabIsHiddenByTabBarSearch:tab]) {
+            DLog(@"%@ stopped matching after the user changed it; end the tab bar search", tab);
+            [self clearTabBarSearch];
+            return;
+        }
+    }
+}
+
+// Whether a search is on and hides `tab`.
+- (BOOL)tabIsHiddenByTabBarSearch:(PTYTab *)tab {
+    if (![self isSearchingTabBar]) {
+        return NO;
+    }
+    NSArray<PTYTab *> *tabs = self.tabs;
+    const NSUInteger index = [tabs indexOfObjectIdenticalTo:tab];
+    if (index == NSNotFound) {
+        return NO;
+    }
+    return [[self tabBarSearchResultForTabs:tabs].hidden[index] boolValue];
+}
+
+- (BOOL)isSearchingTabBar {
+    return [[self tabBarSearchQuery] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].length > 0;
+}
+
+// What a tab draws (see +[iTermTabBarSearch searchedTextsWithLabel:...]).
+// What `tab` shows now: its label, then its rich content lines.
+- (NSArray *)tabBarSearchRawTextsForTab:(PTYTab *)tab {
+    NSArray<NSString *> *richLines = [tab.activeSession.tabContentLines mapWithBlock:^id(PSMTabRichLine *line) {
+        return line.visibleText;
+    }] ?: @[];
+    return @[ [tab.tabViewItem.label removingHTMLFromTabTitleIfNeeded] ?: @"", richLines ];
+}
+
+// What the search matches `tab` against. With `useSnapshot`, while the
+// pointer is over the bar, that's the text last applied to the bar, so what
+// it shows and what navigation and selection go by agree. Its pinned state,
+// which picks which of its texts count, is always current.
+- (NSArray<NSString *> *)tabBarSearchTextsForTab:(PTYTab *)tab
+                                     useSnapshot:(BOOL)useSnapshot
+                                           store:(BOOL)store {
+    NSNumber *key = @(tab.uniqueId);
+    NSArray *raw = useSnapshot ? _tabBarSearchTextSnapshot[key] : nil;
+    if (!raw) {
+        raw = [self tabBarSearchRawTextsForTab:tab];
+    }
+    if (store) {
+        if (!_tabBarSearchTextSnapshot) {
+            _tabBarSearchTextSnapshot = [[NSMutableDictionary alloc] init];
+        }
+        _tabBarSearchTextSnapshot[key] = raw;
+    }
+    return [iTermTabBarSearch searchedTextsWithLabel:raw[0]
+                                           richLines:raw[1]
+                                              pinned:tab.isPinned];
+}
+
+// A tab's text changed. While searching, whether it matches may have too.
+- (void)tabBarSearchTextDidChange {
+    if (![self isSearchingTabBar] || _tabBarSearchUpdatePending) {
+        return;
+    }
+    _tabBarSearchUpdatePending = YES;
+    __weak __typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [weakSelf tabBarSearchTextDidChangeLater];
+    });
+}
+
+- (void)tabBarSearchTextDidChangeLater {
+    _tabBarSearchUpdatePending = NO;
+    if (![self isSearchingTabBar]) {
+        return;
+    }
+    if (_contentView.tabBarControl.pointerIsHoldingTabs) {
+        DLog(@"Tab text changed with the pointer holding the tab bar; wait for it to leave or rest");
+        _tabBarSearchTextsChangedUnderPointer = YES;
+        return;
+    }
+    [self updateTabGroupsForSearch];
+}
+
+// Apply text changes that waited for the pointer to leave the bar or stop
+// moving over it, if it has. Called when it does, and as a fallback when the window stops being
+// key or a drag ends, in case no exit arrives.
+- (void)applyTabBarSearchTextChangesHeldBackByPointer {
+    if (!_tabBarSearchTextsChangedUnderPointer || _contentView.tabBarControl.pointerIsHoldingTabs) {
+        return;
+    }
+    if ([self isSearchingTabBar]) {
+        DLog(@"The pointer released the tab bar; apply the text changes that waited");
+        // Clears the flag.
+        [self updateTabGroupsForSearch];
+    } else {
+        _tabBarSearchTextsChangedUnderPointer = NO;
+    }
+}
+
+// PSMTabBarControlDelegate
+- (void)tabViewPointerDidReleaseTabBar:(NSTabView *)tabView {
+    [self applyTabBarSearchTextChangesHeldBackByPointer];
+    [_tabBarOrder applyChangesHeldBackByPointer];
+}
+
+// Return: go to the first match and back to the terminal.
+- (void)commitTabBarSearch {
+    NSArray<PTYTab *> *tabs = [[self tabs] filteredArrayUsingBlock:^BOOL(PTYTab *aTab) {
+        return aTab.tabViewItem != nil;
+    }];
+    iTermTabBarSearchResult *result = [self tabBarSearchResultForTabs:tabs];
+    // The selected tab if it matches, as when the user moved to a later
+    // match before pressing Return; otherwise the first match.
+    const NSUInteger current = [tabs indexOfObject:self.currentTab];
+    const NSInteger index = (current != NSNotFound && [result.matches[current] boolValue]) ? (NSInteger)current : result.firstMatchIndex;
+    PTYTab *match = (result.isSearching && index != NSNotFound) ? tabs[index] : nil;
+    DLog(@"Commit tab bar search, going to %@", match);
+    if (result.isSearching && !match) {
+        // Leave the query so a typo can be fixed.
+        NSBeep();
+        return;
+    }
+    // Select it first, so ending the search opens only its group, not that of
+    // a tab passed through on the way.
+    if (match) {
+        [_contentView.tabView selectTabViewItem:match.tabViewItem];
+    }
+    [self endTabBarSearch];
+}
+
+// Esc: clear the search and go back to the terminal.
+- (void)endTabBarSearch {
+    DLog(@"End tab bar search");
+    [self clearTabBarSearch];
+    [self.currentSession takeFocus];
+}
+
+// PSMTabBarControlDelegate. Groups are shown differently during a search, so
+// where a dragged one would land is unclear.
+- (BOOL)tabView:(NSTabView *)aTabView shouldDragTabGroup:(NSString *)groupID {
+    return !_layoutLocked && ![self isSearchingTabBar] && ![self tabBarIsSorted];
 }
 
 - (void)tabAddSwiftyStringsToGraph:(iTermSwiftyStringGraph *)graph {
@@ -2750,6 +3368,8 @@ typedef NS_ENUM(NSInteger, iTermCloseSubject) {
 // tab, and closes the window if there are no tabs left.
 - (void)removeTab:(PTYTab *)aTab {
     RLog(@"Remove tab %@", aTab);
+    NSArray<PTYTab *> *const previousOrderBeforeRemoval = _tabsInShortcutOrderBeforeRemoval;
+    _tabsInShortcutOrderBeforeRemoval = [[self tabsInShortcutOrder] copy];
     if (![aTab isTmuxTab]) {
         // Exit synthetic sessions (filter, instant replay, screenshot mode)
         // so the restorable session captures live sessions that can be revived.
@@ -2802,12 +3422,16 @@ typedef NS_ENUM(NSInteger, iTermCloseSubject) {
     }
 
     if ([_contentView.tabView numberOfTabViewItems] <= 1 && self.windowInitialized) {
+        [_tabsInShortcutOrderBeforeRemoval release];
+        _tabsInShortcutOrderBeforeRemoval = previousOrderBeforeRemoval;
         [[self window] close];
     } else {
         NSTabViewItem *aTabViewItem;
         // now get rid of this tab
         aTabViewItem = [aTab tabViewItem];
         [_contentView.tabView removeTabViewItem:aTabViewItem];
+        [_tabsInShortcutOrderBeforeRemoval release];
+        _tabsInShortcutOrderBeforeRemoval = previousOrderBeforeRemoval;
         PtyLog(@"closeSession - calling fitWindowToTabs");
         [self fitWindowToTabs];
     }
@@ -2988,7 +3612,7 @@ typedef NS_ENUM(NSInteger, iTermCloseSubject) {
             // SSH command type
             if (sequence[0].initialDirectory) {
                 profile[KEY_CUSTOM_DIRECTORY] = @"Yes";
-                profile[KEY_WORKING_DIRECTORY] = sequence[0].initialDirectory;
+                profile[KEY_WORKING_DIRECTORY] = [iTermExpressionParser directoryForLiteralPath:sequence[0].initialDirectory];
             }
         } else {
             // Local session in which the user ran it2ssh. Change to ssh profile to first host.
@@ -2997,7 +3621,7 @@ typedef NS_ENUM(NSInteger, iTermCloseSubject) {
             profile[KEY_COMMAND_LINE] = sequence[0].sshargs;
             if (sequence[0].initialDirectory) {
                 profile[KEY_CUSTOM_DIRECTORY] = @"Yes";
-                profile[KEY_WORKING_DIRECTORY] = sequence[0].initialDirectory;
+                profile[KEY_WORKING_DIRECTORY] = [iTermExpressionParser directoryForLiteralPath:sequence[0].initialDirectory];
             }
         }
         pendingJumps = sequence;
@@ -3006,7 +3630,8 @@ typedef NS_ENUM(NSInteger, iTermCloseSubject) {
         NSString *pwd = session.variablesScope.path;
         if (pwd) {
             profile[KEY_CUSTOM_DIRECTORY] = kProfilePreferenceInitialDirectoryCustomValue;
-            profile[KEY_WORKING_DIRECTORY] = pwd;
+            // This setting is an interpolated string but the path should be taken literally.
+            profile[KEY_WORKING_DIRECTORY] = [iTermExpressionParser directoryForLiteralPath:pwd];
         }
     } else if (session.currentLocalWorkingDirectory) {
         // Start the duplicate in the source session's current directory, but do it as a one-shot
@@ -3025,7 +3650,7 @@ typedef NS_ENUM(NSInteger, iTermCloseSubject) {
         // session is created from the arrangement. See +[PTYSession sessionFromArrangement:…].
         profile[KEY_GUID] = [[NSUUID UUID] UUIDString];
     }
-    RLog(@"Will use profile:\n%@", profile);
+    RLog(@"Will use profile:\n%@", RLogRedact(profile, @"[profile]"));
     NSMutableDictionary *dict = [NSMutableDictionary dictionary];
     iTermMutableDictionaryEncoderAdapter *encoder =
         [[[iTermMutableDictionaryEncoderAdapter alloc] initWithMutableDictionary:dict] autorelease];
@@ -3099,11 +3724,94 @@ typedef NS_ENUM(NSInteger, iTermCloseSubject) {
 }
 
 - (IBAction)previousTab:(id)sender {
-    [_contentView.tabView previousTab:sender];
+    if ([self tabNavigationFollowsSearch]) {
+        [self selectVisibleTabByOffset:-1];
+        return;
+    }
+    // From the search field, even with nothing typed, focus stays there.
+    [self performKeepingSearchFieldFocus:^{
+        [_contentView.tabView selectPreviousTabWrapping];
+    }];
 }
 
 - (IBAction)nextTab:(id)sender {
-    [_contentView.tabView nextTab:sender];
+    if ([self tabNavigationFollowsSearch]) {
+        [self selectVisibleTabByOffset:1];
+        return;
+    }
+    [self performKeepingSearchFieldFocus:^{
+        [_contentView.tabView selectNextTabWrapping];
+    }];
+}
+
+// Next and previous follow a search only where it can be seen. With the tab
+// bar hidden, skipping tabs would have no visible reason.
+// A search requires a visible bar (-tabBarSearchQuery).
+- (BOOL)tabNavigationFollowsSearch {
+    return [self isSearchingTabBar] || [self tabBarIsSorted];
+}
+
+// iTermTabViewReplacementProviding. During a search, removing the selected
+// tab, by closing it, burying its session or moving it elsewhere, would let
+// the tab view select a neighbor the search hides. Choose the nearest shown
+// tab instead. If none is left, the usual neighbor is selected, which ends
+// the search (see -tabView:didSelectTabViewItem:).
+- (NSTabViewItem *)tabView:(PTYTabView *)tabView
+            replacementForRemovedTabViewItem:(NSTabViewItem *)tabViewItem
+                               towardTheLeft:(BOOL)towardTheLeft {
+    if (_deallocing) {
+        return nil;
+    }
+    // The selected tab is going away while the user may be typing in the
+    // search field; the selection that follows keeps focus there.
+    _tabBarSearchFieldKeepsFocusForRemoval = [self tabBarSearchFieldHasFocus];
+    if (![self tabNavigationFollowsSearch]) {
+        return nil;
+    }
+    NSArray<PTYTab *> *tabs = self.tabs;
+    const NSInteger index = [tabs indexOfObject:tabViewItem.identifier];
+    if (index == NSNotFound) {
+        return nil;
+    }
+    iTermTabBarSearchResult *result = [self tabBarSearchResultForTabs:tabs];
+    NSArray<NSNumber *> *visible = [result.hidden mapWithBlock:^id(NSNumber *hidden) {
+        return @(!hidden.boolValue);
+    }];
+    // While a tab closes, the bar's order is the one from before its sessions
+    // terminated: clearing their statuses re-sorted the bar, moving the
+    // closing tab away from its neighbors.
+    const NSInteger other = [self replacementIndexForTabAtIndex:index
+                                                       eligible:visible
+                                                     preferLeft:towardTheLeft
+                                                     shownOrder:_tabsInShortcutOrderBeforeRemoval];
+    DLog(@"Removing selected tab %@ during a search; selecting %@", tabViewItem, @(other));
+    // tabs comes from the tab view's items, so the indexes agree.
+    return other == NSNotFound ? nil : [tabView tabViewItemAtIndex:other];
+}
+
+// While a search hides tabs, next and previous go among the ones shown.
+- (void)selectVisibleTabByOffset:(NSInteger)offset {
+    NSArray<PTYTab *> *tabs = self.tabs;
+    const NSInteger index = [tabs indexOfObject:self.currentTab];
+    if (index == NSNotFound) {
+        return;
+    }
+    iTermTabBarSearchResult *result = [self tabBarSearchResultForTabs:tabs];
+    NSArray<NSNumber *> *visible = [result.hidden mapWithBlock:^id(NSNumber *hidden) {
+        return @(!hidden.boolValue);
+    }];
+    const NSInteger other = [self tabBarIsSorted] ? [iTermTabBarOrder adjacentVisibleIndexWithOrder:[self tabBarOrderResultForTabs:tabs store:NO].order
+                                                                                             visible:visible
+                                                                                       selectedIndex:index
+                                                                                              offset:offset]
+                                                  : [iTermTabBarSearch adjacentVisibleIndexWithVisible:visible
+                                                                                         selectedIndex:index
+                                                                                                offset:offset];
+    DLog(@"Select visible tab by %@ from %@: %@", @(offset), @(index), @(other));
+    if (other == NSNotFound) {
+        return;
+    }
+    [self selectTabViewItemKeepingSearchFieldFocus:tabs[other].tabViewItem];
 }
 
 - (IBAction)nextTabGroup:(id)sender {
@@ -3115,18 +3823,26 @@ typedef NS_ENUM(NSInteger, iTermCloseSubject) {
 }
 
 - (IBAction)addTabToNewGroupAction:(id)sender {
+    // A hidden current tab ends the search once the name is given.
     PTYTab *tab = [self currentTab];
     [self addTab:tab toNewGroupWithDefaultName:[[tab tabViewItem] label]];
 }
 
 - (IBAction)addTabToNewSubgroupAction:(id)sender {
+    // A hidden current tab ends the search once the name is given.
     PTYTab *tab = [self currentTab];
     [self addTabToNewSubgroup:tab label:[[tab tabViewItem] label]];
 }
 
 - (IBAction)removeTabFromGroupAction:(id)sender {
+    [self endTabBarSearchIfCurrentTabIsHidden];
     PTYTab *tab = [self currentTab];
-    [self removeTabFromGroup:tab label:[[tab tabViewItem] label]];
+    if (!tab) {
+        return;
+    }
+    [self performUserChangeToTabs:@[ tab ] block:^{
+        [self removeTabFromGroup:tab label:[[tab tabViewItem] label]];
+    }];
 }
 
 // Selects the next (offset > 0) or previous (offset < 0) tab, but if the current
@@ -3134,13 +3850,30 @@ typedef NS_ENUM(NSInteger, iTermCloseSubject) {
 // the current tab is ungrouped this behaves exactly like nextTab:/previousTab:.
 // Wraps around, mirroring the wraparound of nextTab:/previousTab:.
 - (void)selectTabGroupByOffset:(NSInteger)offset {
+    if ([self tabBarIsSorted]) {
+        // A sorted bar shows no groups.
+        [self selectVisibleTabByOffset:offset];
+        return;
+    }
     NSArray<PTYTab *> *tabs = self.tabs;
+    if ([self tabNavigationFollowsSearch]) {
+        // Among the tabs shown, like Next and Previous Tab, starting from
+        // the selected tab, which may be hidden if it doesn't match.
+        iTermTabBarSearchResult *result = [self tabBarSearchResultForTabs:tabs];
+        NSMutableArray<PTYTab *> *shown = [NSMutableArray array];
+        [tabs enumerateObjectsUsingBlock:^(PTYTab *aTab, NSUInteger i, BOOL *stop) {
+            if (![result.hidden[i] boolValue] || aTab == self.currentTab) {
+                [shown addObject:aTab];
+            }
+        }];
+        tabs = shown;
+    }
     const NSInteger count = (NSInteger)tabs.count;
     if (count < 2) {
         return;
     }
-    const NSInteger sel = [_contentView.tabView indexOfTabViewItem:[_contentView.tabView selectedTabViewItem]];
-    if (sel < 0 || sel >= count) {
+    const NSInteger sel = [tabs indexOfObject:self.currentTab];
+    if (sel == NSNotFound || sel < 0 || sel >= count) {
         return;
     }
     // Step over the whole top-level group (sub-groups included).
@@ -3153,7 +3886,7 @@ typedef NS_ENUM(NSInteger, iTermCloseSubject) {
             target = (target + offset + count) % count;
         }
     }
-    [_contentView.tabView selectTabViewItem:tabs[target].tabViewItem];
+    [self selectTabViewItemKeepingSearchFieldFocus:tabs[target].tabViewItem];
 }
 
 - (IBAction)previousPane:(id)sender {
@@ -3184,7 +3917,7 @@ typedef NS_ENUM(NSInteger, iTermCloseSubject) {
     if ([responder isKindOfClass:[iTermBrowserViewController class]]) {
         iTermBrowserViewController *vc = (iTermBrowserViewController *)responder;
         NSString *guid = [vc sessionGuid];
-        PTYSession *session = [self.allSessions objectPassingTest:^BOOL(PTYSession *candidate, NSUInteger index, BOOL *stop) {
+        PTYSession *session = [self.allSessions it_objectPassingTest:^BOOL(PTYSession *candidate, NSUInteger index, BOOL *stop) {
             return [candidate.guid isEqualToString:guid];
         }];
         if (session != self.currentSession) {
@@ -3381,7 +4114,7 @@ typedef NS_ENUM(NSInteger, iTermCloseSubject) {
         DLog(@"schedule timer to set window title");
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(iTermWindowTitleChangeMinimumInterval * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (!(weakSelf.window.title == weakSelf.desiredTitle || [weakSelf.window.title isEqualToString:weakSelf.desiredTitle])) {
-                RLog(@"timer fired. Set title to %@", weakSelf.desiredTitle);
+                RLog(@"timer fired. Set title to %@", RLogRedact(weakSelf.desiredTitle, @"[title]"));
                 weakSelf.window.title = weakSelf.desiredTitle;
                 [weakSelf updateWindowMenu];
             }
@@ -3949,6 +4682,7 @@ typedef NS_ENUM(NSInteger, iTermCloseSubject) {
     if ([[arrangement objectForKey:TERMINAL_ARRANGEMENT_HIDE_AFTER_OPENING] boolValue]) {
         [term hideAfterOpening];
     }
+    [term restoreTabBarOrderFromArrangement:arrangement];
     if (isHotkeyWindow) {
         BOOL ok = [[iTermHotKeyController sharedInstance] addRevivedHotkeyWindowController:term
                                                                         forProfileWithGUID:guid];
@@ -4132,7 +4866,7 @@ typedef NS_ENUM(NSInteger, iTermCloseSubject) {
     RLog(@"begin");
     iTermFindDriver *findDriver = self.currentSession.view.findDriverCreatingIfNeeded;
     NSString *regex = [iTermAdvancedSettingsModel findUrlsRegex];
-    RLog(@"findDriver=%@ regex=%@", findDriver, regex);
+    RLog(@"findDriver=%@ regex=%@", findDriver, RLogRedact(regex, @"[query]"));
     __weak PTYSession *session = self.currentSession;
     __block BOOL done = NO;
     const BOOL browser = session.isBrowserSession;
@@ -4618,6 +5352,7 @@ typedef NS_ENUM(NSInteger, iTermCloseSubject) {
     dispatch_async(dispatch_get_main_queue(), ^{
         [locationLockController enforce];
     });
+    [self restoreSpaceFromArrangement:arrangement];
     return YES;
 }
 
@@ -4632,6 +5367,7 @@ typedef NS_ENUM(NSInteger, iTermCloseSubject) {
                 partialAttachments:(NSDictionary *)partialAttachments
               largeContentProvider:(id<iTermLargeContentProvider>)largeContentProvider {
     BOOL openedAny = NO;
+    _restoringTabsFromArrangement = YES;
     for (NSDictionary *tabArrangement in arrangement[TERMINAL_ARRANGEMENT_TABS]) {
         NSDictionary<NSString *, PTYSession *> *sessionMap = nil;
         if (sessions) {
@@ -4651,12 +5387,19 @@ typedef NS_ENUM(NSInteger, iTermCloseSubject) {
                                  sessionMap:sessionMap
                        partialAttachments:partialAttachments
                                   options:options.count > 0 ? options : nil]) {
+            _restoringTabsFromArrangement = NO;
             return NO;
         }
         openedAny = YES;
     }
+    _restoringTabsFromArrangement = NO;
     if (!openedAny) {
         return NO;
+    }
+    // Arrangements are saved without validation, so one saved while a bug had
+    // nested groups too deeply would bring that back on every restore.
+    if ([self repairTabGroupNestingDepthAfter:@"restoring an arrangement"]) {
+        [self tabsDidReorder];
     }
     [self updateUseTransparency];
     return YES;
@@ -4683,7 +5426,9 @@ typedef NS_ENUM(NSInteger, iTermCloseSubject) {
 }
 
 - (Profile *)expurgatedInitialProfile {
-    return [PseudoTerminal expurgatedInitialProfile:_initialProfile];
+    // The rich tab content values are current ones, so a restored window
+    // looks the same even if its profile is gone by then.
+    return [[PseudoTerminal expurgatedInitialProfile:_initialProfile] dictionaryByMergingDictionary:_tabContentProfile];
 }
 
 // representsThisWindow is NO when the arrangement describes only some of this
@@ -4707,6 +5452,7 @@ typedef NS_ENUM(NSInteger, iTermCloseSubject) {
     }
     if (representsThisWindow) {
         [_locationLockController populateInArrangement:adapter];
+        [self addSpaceToArrangement:result];
     }
     return result;
 }
@@ -4790,7 +5536,7 @@ typedef NS_ENUM(NSInteger, iTermCloseSubject) {
                         encoder:(id<iTermEncoderAdapter>)result {
     NSRect rect = [[self window] frame];
 
-    return [PseudoTerminal populateArrangementWith:tabsOrSession
+    const BOOL commit = [PseudoTerminal populateArrangementWith:tabsOrSession
                                  includingContents:includeContents
                                            encoder:result
                                       terminalGuid:self.terminalGuid
@@ -4818,6 +5564,10 @@ typedef NS_ENUM(NSInteger, iTermCloseSubject) {
                                                tab:nil
                                        profileGuid:[[[[iTermHotKeyController sharedInstance] profileHotKeyForWindowController:self] profile] objectForKey:KEY_GUID]
                                        isMaximized:[self isMaximized]];
+    if (commit && _tabBarOrder.mode != iTermTabBarOrderModeManual) {
+        result[TERMINAL_ARRANGEMENT_TAB_BAR_ORDER] = @(_tabBarOrder.mode);
+    }
+    return commit;
 }
 
 + (BOOL)populateArrangementWith:(iTermOr<NSArray<PTYTab *> *, PTYSession *> *)tabsOrSession
@@ -4951,7 +5701,7 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
                     return session;
                 }];
                 if (index != NSNotFound) {
-                    [sessionSuperview insertSubview:session.view atIndex:index];
+                    [sessionSuperview it_insertSubview:session.view atIndex:index];
                 }
                 return result;
             }
@@ -5144,6 +5894,7 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
                     case kiTermWarningSelection4:
                     case kiTermWarningSelection5:
                     case kiTermWarningSelection6:
+                    case kiTermWarningSelection7:
                         ITAssertWithMessage(NO, @"Unexpected selection %@", @(selection));
                         break;
                     case kItermWarningSelectionError:
@@ -5336,7 +6087,7 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
                    afterDelay:0];
     }
     [[NSNotificationCenter defaultCenter] postNotificationName:kCurrentSessionDidChange object:nil];
-    if ([[PreferencePanel sessionsInstance] isWindowLoaded] && ![iTermAdvancedSettingsModel pinEditSession]) {
+    if (iTermSettingsRouter.editSessionIsLoaded && ![iTermAdvancedSettingsModel pinEditSession]) {
         [self editSession:self.currentSession makeKey:NO];
     }
     [self notifyTmuxOfTabChange];
@@ -5715,6 +6466,9 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
 
 - (void)windowDidResignKey:(NSNotification *)aNotification {
     RLog(@"PseudoTerminal windowDidResignKey");
+    // Another window may now be under the pointer, with no exit from the bar.
+    [self applyTabBarSearchTextChangesHeldBackByPointer];
+    [_tabBarOrder applyChangesHeldBackByPointer];
     if (self.swipeIdentifier) {
         [[NSNotificationCenter defaultCenter] postNotificationName:iTermSwipeHandlerCancelSwipe
                                                             object:self.swipeIdentifier];
@@ -5728,7 +6482,7 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
         if ([[aSession textview] isFindingCursor]) {
             [[aSession textview] endFindCursor];
         }
-        [[aSession textview] removeUnderline];
+        [[aSession textview] removeUnderlineForFocusChange];
         [aSession useTransparencyDidChange];
         [aSession.view setNeedsDisplay:YES];
     }
@@ -5757,7 +6511,9 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     if (shouldAutoHideHotkeyWindow) {
         NSArray<NSWindowController *> *siblings = [[iTermHotKeyController sharedInstance] siblingWindowControllersOf:self];
         NSWindowController *newKeyWindowController = [newKeyWindow windowController];
-        if (![siblings containsObject:newKeyWindowController]) {
+        // No window may be becoming key. -containsObject: is declared nonnull and returns NO
+        // for nil.
+        if (!newKeyWindowController || ![siblings containsObject:newKeyWindowController]) {
             [[iTermHotKeyController sharedInstance] autoHideHotKeyWindows:siblings];
         }
     }
@@ -5813,7 +6569,8 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
         ![[NSWorkspace sharedWorkspace] it_securityAgentIsActive]) {
         NSArray<NSWindowController *> *siblings = [[iTermHotKeyController sharedInstance] siblingWindowControllersOf:self];
         NSWindowController *newMainWindowController = [[NSApp mainWindow] windowController];
-        if (![siblings containsObject:newMainWindowController]) {
+        // As above, when no window is main.
+        if (!newMainWindowController || ![siblings containsObject:newMainWindowController]) {
             [[iTermHotKeyController sharedInstance] autoHideHotKeyWindows:siblings];
         }
     }
@@ -5906,7 +6663,22 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     }];
 }
 
+// The insets plus, on a vertical bar, a band at the top for the search field.
+// The root view asks for these whenever it lays out the tab bar, so this is
+// also where the field is attached.
 - (NSEdgeInsets)tabBarInsets {
+    NSEdgeInsets insets = [self tabBarInsetsWithoutSearchBand];
+    if (![self tabBarIsVertical]) {
+        [self tabBarSearchBecameUnavailable];
+        return insets;
+    }
+    [self attachTabBarSearchField];
+    [self tabBarOrderAvailabilityMayHaveChanged];
+    insets.top += iTermTabBarSearchController.bandHeight;
+    return insets;
+}
+
+- (NSEdgeInsets)tabBarInsetsWithoutSearchBand {
     iTermWindowType effectiveWindowType = self.windowType;
     if (exitingLionFullscreen_) {
         effectiveWindowType = self.savedWindowType;
@@ -6584,8 +7356,10 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     if (zooming_) {
         RLog(@"zooming so pretend nothing happened for better performance");
         // Pretend nothing happened to avoid slowing down zooming.
+        _resizeIgnoredWhileZooming = YES;
         return;
     }
+    _resizeIgnoredWhileZooming = NO;
 
     _windowDidResize = YES;
 
@@ -7484,8 +8258,16 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
         RLog(@"Not resetting zoom");
         return;
     }
+    RLog(@"set zooming=NO without live resize. resizeIgnoredWhileZooming=%@", @(_resizeIgnoredWhileZooming));
     zooming_ = NO;
     [self updateUseMetalInAllTabs];
+    if (_resizeIgnoredWhileZooming) {
+        // A zoom that is not a live resize (e.g., option-clicking the green
+        // button, or with Reduce Motion) gets no windowDidEndLiveResize: to
+        // replay the resize ignored above, so do it here. Issue 13213.
+        [self windowDidResize:[NSNotification notificationWithName:NSWindowDidResizeNotification
+                                                            object:nil]];
+    }
 }
 
 - (void)windowWillShowInitial {
@@ -7561,14 +8343,11 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     }
     NSString *newGuid = [session divorceAddressBookEntryFromPreferences];
     [session willOpenEditSessionSettings];
-    [[PreferencePanel sessionsInstance] openToProfileWithGuid:newGuid
-                                             selectGeneralTab:makeKey
-                                                         tmux:session.isTmuxClient
-                                                        scope:session.variablesScope
-                                                   showWindow:YES];
-    if (makeKey) {
-        [[[PreferencePanel sessionsInstance] window] makeKeyAndOrderFront:nil];
-    }
+    [iTermSettingsRouter editSessionProfileWithGuid:newGuid
+                                   selectGeneralTab:makeKey
+                                               tmux:session.isTmuxClient
+                                              scope:session.variablesScope
+                                            makeKey:makeKey];
 }
 
 - (void)menuForEvent:(NSEvent *)theEvent menu:(NSMenu *)theMenu
@@ -7700,13 +8479,38 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
         [self hideAutoCommandHistory];
     }
     PTYTab *tab = [tabViewItem identifier];
+    // Search navigation (Next Tab, Ctrl-Tab, swipes, Return) stays among the
+    // shown tabs. Anything else that goes to a hidden tab, such as
+    // Cmd-number, Open Quickly or a notification, ends the search so the
+    // selected tab isn't invisible. Not for the same tab reselected (moving
+    // the selected tab does that), and not during a drag: a tab dropped from
+    // another window is selected before the drop is resolved, which needs
+    // the search, and -didDonateTab: ends it afterwards.
+    const BOOL selectionChanged = (tab.uniqueId != _uniqueIdOfTabAtLastDidSelect);
+    _uniqueIdOfTabAtLastDidSelect = tab.uniqueId;
+    if (selectionChanged) {
+        // A renamed tab's new title, if it hasn't come yet, is no longer
+        // something the user is looking at.
+        [self forgetTabRenamedDuringSearch];
+    }
+    if (selectionChanged && [self tabIsHiddenByTabBarSearch:tab]) {
+        if ([[PSMTabDragAssistant sharedDragAssistant] isDragging]) {
+            DLog(@"Selected a tab the search hides during a drag; end the search after it");
+            _endTabBarSearchAfterDrag = YES;
+        } else {
+            DLog(@"Selected a tab the search hides; end the tab bar search");
+            [self clearTabBarSearch];
+        }
+    }
     // Invariant: the active tab is never inside a collapsed group. Any path that
     // selects a collapsed member (cmd-number, next/prev, close-forwarding, the
     // scripting API) funnels through here, so expand its group synchronously
     // before the bar's next display -- UNLESS a batch operation is deferring the
     // enforcement (it selects tabs transiently and settles the invariant once at
-    // the end; see -tabGroupAutoExpandIsSuppressed).
-    if (tab.tabGroupHidden && ![self tabGroupAutoExpandIsSuppressed]) {
+    // the end; see -tabGroupAutoExpandIsSuppressed), or a search shows the tab
+    // anyway (its end expands the group of the tab selected then; see
+    // -updateTabGroupsForSearch).
+    if (tab.tabGroupHidden && ![self tabGroupAutoExpandIsSuppressed] && ![self isSearchingTabBar] && ![self tabBarIsSorted]) {
         [self expandTabGroupsHidingTab:tab];
     }
     for (PTYSession *aSession in [tab sessions]) {
@@ -7739,7 +8543,15 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     }
 
     // The web browser is added after a spin of the runloop to dodge auto layout bugs.
-    if ([[[[tabViewItem identifier] activeSession] mainResponder] window] == [self window]) {
+    // While the user types a search, Next Tab or the selected tab closing
+    // shouldn't send the rest of the query to the shell, so focus stays in the
+    // field. Anything else, such as a click or a new tab, takes it.
+    const BOOL keepFieldFocus = ([self tabBarSearchFieldHasFocus] &&
+                                 (_tabBarSearchFieldKeepsFocus > 0 || _tabBarSearchFieldKeepsFocusForRemoval));
+    _tabBarSearchFieldKeepsFocusForRemoval = NO;
+    if (keepFieldFocus) {
+        DLog(@"Keep focus in the tab bar search field");
+    } else if ([[[[tabViewItem identifier] activeSession] mainResponder] window] == [self window]) {
         [[self window] makeFirstResponder:[[[tabViewItem identifier] activeSession] mainResponder]];
     }
     if ([tab blur]) {
@@ -7764,7 +8576,7 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     [self updateToolbeltAppearance];
     [[NSNotificationCenter defaultCenter] postNotificationName:kCurrentSessionDidChange object:nil];
     [self notifyTmuxOfTabChange];
-    if ([[PreferencePanel sessionsInstance] isWindowLoaded] && ![iTermAdvancedSettingsModel pinEditSession]) {
+    if (iTermSettingsRouter.editSessionIsLoaded && ![iTermAdvancedSettingsModel pinEditSession]) {
         [self editSession:self.currentSession makeKey:NO];
     }
     [self updateTouchBarIfNeeded:NO];
@@ -7869,7 +8681,7 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     id<iTermOrderedToken> token = [[_proxyIconOrderEnforcer newToken] autorelease];
     RLog(@"Getting current location async for prixy icon");
     [session asyncGetCurrentLocationWithCompletion:^(NSURL *url) {
-        RLog(@"Got updated local pwd for proxy icon for %@: %@", session, url);
+        RLog(@"Got updated local pwd for proxy icon for %@: %@", session, RLogRedact(url, @"[path]"));
         if (weakSelf.currentSession != session) {
             RLog(@"Current session changed, ignore it");
             return;
@@ -7986,6 +8798,14 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     if (_layoutLocked) {
         return NO;
     }
+    if ([self tabBarIsSorted]) {
+        // The bar's order isn't the window's, so where a tab was dragged to
+        // would mean nothing.
+        return NO;
+    }
+    // During a search a tab can be dragged out, to another window or a new
+    // one, but not dropped back in this bar (-tabView:shouldDropTabViewItem:...),
+    // where it snaps back.
     return YES;
 }
 
@@ -8028,6 +8848,33 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     shouldDropTabViewItem:(NSTabViewItem *)tabViewItem
                  inTabBar:(PSMTabBarControl *)aTabBarControl
          moveSourceWindow:(BOOL *)moveSourceWindow {
+    // A search hides tabs, so a tab can't be reordered among them in its own
+    // bar; it snaps back. A tab from another window is welcome: it lands
+    // between the shown tabs it was dropped between, and the search ends
+    // (-didDonateTab:toWindowController:joiningGroupWithID:).
+    id destination = aTabBarControl.delegate;
+    if ([destination isKindOfClass:[PseudoTerminal class]] &&
+        [(PseudoTerminal *)destination tabBarIsSorted]) {
+        // Where it lands among tabs shown out of the window's order is
+        // unclear.
+        return NO;
+    }
+    if ([destination isKindOfClass:[PseudoTerminal class]] &&
+        [(PseudoTerminal *)destination isSearchingTabBar] &&
+        ([[aTabBarControl tabView] indexOfTabViewItem:tabViewItem] != NSNotFound ||
+         [[PSMTabDragAssistant sharedDragAssistant] isDraggingTabGroup] ||
+         [[PSMTabDragAssistant sharedDragAssistant] isDraggingSelectedTabs])) {
+        // A whole group or several selected tabs from elsewhere are refused
+        // too: where several tabs land among the shown ones is unclear.
+        return NO;
+    }
+    if ([destination isKindOfClass:[PseudoTerminal class]] &&
+        [(PseudoTerminal *)destination layoutLocked] &&
+        [[PSMTabDragAssistant sharedDragAssistant] isDraggingSelectedTabs]) {
+        // -tabView:dropTabViewItems:inTabBar:beforeTabViewItem: won't move
+        // tabs into a locked window.
+        return NO;
+    }
     if (![aTabBarControl tabView]) {
         // Tab dropping outside any existing tabbar to create a new window.
         if (moveSourceWindow && [self droppingTabOutsideWindowMovesWindow]) {
@@ -8074,10 +8921,10 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
         return;
     }
     [self setNeedsUpdateTabObjectCounts:NO];
-    [self.tabs enumerateObjectsUsingBlock:^(PTYTab * _Nonnull tab, NSUInteger i, BOOL * _Nonnull stop) {
-        [tab setObjectCount:i + 1];
+    [self assignTabObjectCounts];
+    for (PTYTab *tab in self.tabs) {
         [_contentView.tabBarControl setIsProcessing:tab.isProcessing forTabWithIdentifier:tab];
-    }];
+    }
 }
 
 - (void)tabView:(NSTabView*)aTabView
@@ -8208,6 +9055,10 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     if (!dest) {
         return;
     }
+    // A search hides tabs, so where a drop lands among them is unclear.
+    if ([self isSearchingTabBar] || [dest isSearchingTabBar]) {
+        return;
+    }
     if (dest == self) {
         // Dropped inside a top-level group (possibly its current parent), the
         // group becomes that group's sub-group. A sub-group dropped outside
@@ -8238,7 +9089,7 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     tearOffGroupWithID:(NSString *)groupID
                members:(NSArray<NSTabViewItem *> *)members
          atScreenPoint:(NSPoint)screenPoint {
-    if (_layoutLocked || members.count == 0) {
+    if (_layoutLocked || members.count == 0 || [self isSearchingTabBar]) {
         return;
     }
     NSMutableArray<PTYTab *> *tabs = [NSMutableArray arrayWithCapacity:members.count];
@@ -8406,6 +9257,15 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     // leaves its group behind, and a one-tab group's sole member dissolves its
     // group). Only whole-group (chip) drags move a group between windows.
     [term resolveDroppedTabGroupMembership:aTab insideGroupWithID:groupID];
+    // Dropped into a searching bar, it might not match; end the search so
+    // the user sees where it landed.
+    [term endTabBarSearchForArrivingTab];
+    if (term != self) {
+        // Keep the destination's groups whole: a tab dropped among a group's
+        // hidden tabs, which it didn't join, moves out of the group's run.
+        // (The source is tidied at the end, below.)
+        [term tabsDidReorder];
+    }
     [term updateTabGroups];
     [term relayoutTabGroupChipsSynchronously];
 
@@ -8450,7 +9310,7 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     PTYTab *tab = tabViewItem.identifier;
     [tab bounceMetal];
 
-    NSImage *tabViewImage = [tabRootView snapshot];
+    NSImage *tabViewImage = [tabRootView it_snapshot];
 
     [viewImage lockFocus];
     switch ([iTermPreferences intForKey:kPreferenceKeyTabPosition]) {
@@ -8523,6 +9383,10 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     for (PTYSession* session in [self allSessions]) {
         [session setIgnoreResizeNotifications:NO];
     }
+    [self adoptTabContentProfileFromFirstSessionIfNeeded];
+    [[NSNotificationCenter defaultCenter] postNotificationName:PTYSessionsMayHaveBecomeFindableNotification
+                                                        object:nil
+                                                      userInfo:@{ PTYSessionsMayHaveBecomeFindableSessionsKey: [self allSessions] }];
 
     const BOOL willShowTabBar = ([iTermPreferences boolForKey:kPreferenceKeyHideTabBar] &&
                                  [_contentView.tabView numberOfTabViewItems] > 1 &&
@@ -8824,9 +9688,24 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
         return YES;
     };
 
+    PTYTab *theTab = [tabViewItem identifier];
+    // Opened on one of several selected tabs: Close, Duplicate, Close Other
+    // Tabs, Pin, Save as Window Arrangement, and Tab Color act on all of them.
+    iTermTabSelectionTargets *selection = [self selectionTargetsForClickedTabViewItem:tabViewItem];
+    NSArray<NSTabViewItem *> *selectedItems = selection ? [self tabViewItemsAtWindowIndexes:selection.indexes] : nil;
+    const NSUInteger selectedCount = selection.indexes.count;
+
     BOOL (^addCloseTab)(void) = ^{
         NSMenuItem *item;
 
+        if (selection) {
+            item = [[[NSMenuItem alloc] initWithTitle:[NSString localizedStringWithFormat:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.CloseSelectedTabs", nil, [NSBundle mainBundle], @"Close %ld Tabs", @"Menu item in a tab’s context menu that closes all the selected tabs, shown when several tabs are selected. %ld is the number of selected tabs, always at least 2."), (long)selectedCount]
+                                               action:@selector(closeSelectedTabs:)
+                                        keyEquivalent:@""] autorelease];
+            [item setRepresentedObject:selectedItems];
+            [rootMenu addItem:item];
+            return YES;
+        }
         item = [[[NSMenuItem alloc] initWithTitle:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.CloseTab", nil, [NSBundle mainBundle], @"Close Tab", @"Menu item that closes a tab")
                                            action:@selector(closeTabContextualMenuAction:)
                                     keyEquivalent:@""] autorelease];
@@ -8835,10 +9714,19 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
         return YES;
     };
 
-    PTYTab *theTab = [tabViewItem identifier];
-
     BOOL (^addDuplicateTab)(void) = ^{
         NSMenuItem *item;
+        if (selection) {
+            if (!selection.canDuplicate) {
+                return NO;
+            }
+            item = [[[NSMenuItem alloc] initWithTitle:[NSString localizedStringWithFormat:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.DuplicateSelectedTabs", nil, [NSBundle mainBundle], @"Duplicate %ld Tabs", @"Menu item in a tab’s context menu that duplicates all the selected tabs, shown when several tabs are selected. %ld is the number of selected tabs, always at least 2."), (long)selectedCount]
+                                               action:@selector(duplicateSelectedTabs:)
+                                        keyEquivalent:@""] autorelease];
+            [item setRepresentedObject:selectedItems];
+            [rootMenu addItem:item];
+            return YES;
+        }
         if (![theTab isTmuxTab]) {
             item = [[[NSMenuItem alloc] initWithTitle:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.DuplicateTab", nil, [NSBundle mainBundle], @"Duplicate Tab", @"Menu item that duplicates a tab")
                                                action:@selector(duplicateTab:)
@@ -8858,6 +9746,14 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     BOOL (^addSaveTabAsArrangement)(void) = ^{
         NSMenuItem *item;
 
+        if (selection) {
+            item = [[[NSMenuItem alloc] initWithTitle:[NSString localizedStringWithFormat:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.SaveSelectedTabsAsArrangement", nil, [NSBundle mainBundle], @"Save %ld Tabs as Window Arrangement…", @"Menu item in a tab’s context menu that saves all the selected tabs as one window arrangement, after asking for its name. Shown when several tabs are selected. %ld is the number of selected tabs, always at least 2."), (long)selectedCount]
+                                               action:@selector(saveSelectedTabsAsWindowArrangement:)
+                                        keyEquivalent:@""] autorelease];
+            [item setRepresentedObject:selectedItems];
+            [rootMenu addItem:item];
+            return YES;
+        }
         item = [[[NSMenuItem alloc] initWithTitle:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.SaveTabAsArrangement", nil, [NSBundle mainBundle], @"Save Tab as Window Arrangement", @"Menu item that saves a tab as a window arrangement")
                                            action:@selector(saveTabAsWindowArrangement:)
                                     keyEquivalent:@""] autorelease];
@@ -8869,6 +9765,20 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     BOOL (^addMoveToNewWindow)(void) = ^{
         NSMenuItem *item;
 
+        // Opened on one of several selected tabs: offer to move them all. When
+        // they can't move together (say a pinned tab is selected, or every
+        // tab is) the item is disabled (see
+        // -validateMoveSelectedTabsToNewWindowMenuItem:) rather than replaced
+        // by moving this tab alone.
+        if (selection) {
+            iTermTabsToNewWindowPlan *plan = [self planForMovingTabsToNewWindow:[self tabsForTabViewItems:selectedItems]];
+            item = [[[NSMenuItem alloc] initWithTitle:[self titleForMovingTabsToNewWindow:plan ? plan.indexes.count : selectedCount]
+                                               action:@selector(moveSelectedTabsToNewWindow:)
+                                        keyEquivalent:@""] autorelease];
+            [item setRepresentedObject:selectedItems];
+            [rootMenu addItem:item];
+            return YES;
+        }
         if ([_contentView.tabView numberOfTabViewItems] > 1 && !theTab.isPinned) {
             item = [[[NSMenuItem alloc] initWithTitle:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.MoveToNewWindow", nil, [NSBundle mainBundle], @"Move to New Window", @"Menu item that moves a tab to a new window")
                                                action:@selector(moveTabToNewWindowContextualMenuAction:)
@@ -8901,11 +9811,15 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
         }
 
         BOOL added = NO;
+        if (selection) {
+            // Keeps every selected tab.
+            hasUnpinnedOther = selection.otherIndexes.count > 0;
+        }
         if (hasUnpinnedOther) {
-            item = [[[NSMenuItem alloc] initWithTitle:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.CloseOtherTabs", nil, [NSBundle mainBundle], @"Close Other Tabs", @"Menu item that closes tabs other than the current one")
-                                               action:@selector(closeOtherTabs:)
+            item = [[[NSMenuItem alloc] initWithTitle:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.CloseOtherTabs", nil, [NSBundle mainBundle], @"Close Other Tabs", @"Menu item that closes every tab except the right-clicked tab, except the selected tabs when several are selected, or (in a tab group’s menu) except the group")
+                                               action:selection ? @selector(closeTabsOutsideSelection:) : @selector(closeOtherTabs:)
                                         keyEquivalent:@""] autorelease];
-            [item setRepresentedObject:tabViewItem];
+            [item setRepresentedObject:selection ? selectedItems : tabViewItem];
             [rootMenu addItem:item];
             added = YES;
         }
@@ -8926,6 +9840,20 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     // pin/unpin tab (not available for tmux tabs)
     BOOL (^addPinUnpin)(void) = ^{
         NSMenuItem *item;
+        if (selection) {
+            if (!selection.canTogglePinned) {
+                return NO;
+            }
+            NSString *title = (selection.pins
+                               ? [NSString localizedStringWithFormat:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.PinSelectedTabs", nil, [NSBundle mainBundle], @"Pin %ld Tabs", @"Menu item in a tab’s context menu that pins the selected tabs, shown when several tabs are selected and the right-clicked tab isn’t pinned. %ld is the number of tabs it pins: the selected tabs that aren’t pinned yet, with the rest of their tab groups. At least 1."), (long)selection.pinChangeCount]
+                               : [NSString localizedStringWithFormat:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.UnpinSelectedTabs", nil, [NSBundle mainBundle], @"Unpin %ld Tabs", @"Menu item in a tab’s context menu that unpins the selected tabs, shown when several tabs are selected and the right-clicked tab is pinned. %ld is the number of tabs it unpins: the selected tabs that are pinned, with the rest of their tab groups. At least 1."), (long)selection.pinChangeCount]);
+            item = [[[NSMenuItem alloc] initWithTitle:title
+                                               action:@selector(toggleSelectedTabsPinned:)
+                                        keyEquivalent:@""] autorelease];
+            [item setRepresentedObject:@{ @"tabs": selectedItems, @"clicked": tabViewItem }];
+            [rootMenu addItem:item];
+            return YES;
+        }
         if (![theTab isTmuxTab]) {
             NSString *pinTitle = theTab.isPinned ? NSLocalizedStringWithDefaultValue(@"PseudoTerminal.UnpinTab", nil, [NSBundle mainBundle], @"Unpin Tab", @"Menu item that unpins a tab") : NSLocalizedStringWithDefaultValue(@"PseudoTerminal.PinTab", nil, [NSBundle mainBundle], @"Pin Tab", @"Menu item that pins a tab");
             item = [[[NSMenuItem alloc] initWithTitle:pinTitle
@@ -8936,6 +9864,18 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
             return YES;
         }
         return NO;
+    };
+
+    // Shared with the session status tool. Only a tab with a status has
+    // anything to snooze.
+    BOOL (^addSnooze)(void) = ^{
+        if (theTab.snoozableSessionIDs.count == 0) {
+            return NO;
+        }
+        NSMenuItem *item = [iTermSnoozeMenu itemWithTitle:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.SnoozeTab", nil, [NSBundle mainBundle], @"Snooze", @"Menu item in a tab's context menu that opens a submenu for snoozing the tab, until its status changes or for a fixed time. While snoozed, its status dims and it stops asking for attention. Shows a checkmark while snoozed.")
+                                               sessionIDs:theTab.snoozableSessionIDs];
+        [rootMenu addItem:item];
+        return YES;
     };
 
     BOOL (^addTabColor)(void) = ^{
@@ -8951,7 +9891,8 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
                                            action:@selector(changeTabColorToMenuAction:)
                                     keyEquivalent:@""] autorelease];
         [item setView:labelTrackView];
-        [item setRepresentedObject:tabViewItem];
+        // With a selection the color goes to every selected tab.
+        [item setRepresentedObject:selection ? selectedItems : tabViewItem];
         // The picker's target (tab vs group) is captured when the picker actually
         // opens -- see colorsMenuItemViewDidRequestColorPicker -- not at menu build,
         // so an open color panel can't be retargeted by merely showing a menu.
@@ -8989,6 +9930,7 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
 
     addMoveToNewWindow();
     addPinUnpin();
+    addSnooze();
 
     addSeparator();
 
@@ -9022,7 +9964,7 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     // group membership.
     if (aTab.tabGroupID != nil) {
         RLog(@"tabGroup: clearing group %@ from tab %@ torn off into a new window",
-             aTab.tabGroupID, [tabViewItem label]);
+             aTab.tabGroupID, RLogRedact([tabViewItem label], @"[title]"));
         aTab.tabGroupID = nil;
         [self reconcileTabGroupDefinitionForTab:aTab];
     }
@@ -9147,6 +10089,11 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
 
 - (NSDragOperation)tabView:(NSTabView *)destinationTabView
     draggingEnteredTabBarForSender:(id<NSDraggingInfo>)draggingInfo {
+    // A dropped pane becomes a tab where it's dropped, which is unclear with
+    // tabs hidden or shown out of order, as for a dropped tab.
+    if ([self isSearchingTabBar] || [self tabBarIsSorted]) {
+        return NSDragOperationNone;
+    }
     return NSDragOperationMove;
 }
 
@@ -9201,7 +10148,7 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
 
 - (BOOL)tabView:(NSTabView *)tabView shouldAcceptDragFromSender:(id<NSDraggingInfo>)sender
 {
-    return YES;
+    return ![self isSearchingTabBar] && ![self tabBarIsSorted];
 }
 
 - (NSString *)tabView:(NSTabView *)aTabView toolTipForTabViewItem:(NSTabViewItem *)aTabViewItem {
@@ -9227,17 +10174,24 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
             [session.shell originalCommand] ?: NSLocalizedStringWithDefaultValue(@"PseudoTerminal.None", nil, [NSBundle mainBundle], @"None", @"Shown when there is no command")];
 }
 
-- (void)tabView:(NSTabView *)tabView doubleClickTabViewItem:(NSTabViewItem *)tabViewItem {
-    if (!tabViewItem) {
+- (void)tabView:(NSTabView *)tabView doubleClickTabViewItem:(NSTabViewItem *)tabViewItem fromSelectionToggle:(BOOL)fromSelectionToggle {
+    PTYTab *tab = [PTYTab castFrom:tabViewItem.identifier];
+    if (!tab) {
         return;
     }
-    [tabView selectTabViewItem:tabViewItem];
+    // A Cmd-double-click keeps the tab selection and the tab on show, so it
+    // edits the double-clicked tab where it is.
+    if (!fromSelectionToggle) {
+        [tabView selectTabViewItem:tabViewItem];
+    }
     if ([iTermAdvancedSettingsModel doubleClickTabToEdit]) {
-        [self openEditTabTitleWindow];
+        [self openEditTabTitleWindowForTab:tab];
     }
 }
 
 - (IBAction)editTabTitle:(id)sender {
+    // If the search hides the current tab, it ends on OK (see
+    // -openEditTabTitleWindow), so Cancel keeps the query.
     [self openEditTabTitleWindow];
 }
 
@@ -9254,10 +10208,14 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
 }
 
 - (void)openEditTabTitleWindow {
-    NSAlert *alert = [[[NSAlert alloc] init] autorelease];
-    alert.messageText = NSLocalizedStringWithDefaultValue(@"PseudoTerminal.SetTabTitle", nil, [NSBundle mainBundle], @"Set Tab Title", @"Title of the dialog for setting a tab title");
-    alert.informativeText = NSLocalizedStringWithDefaultValue(@"PseudoTerminal.TabTitleHelp", nil, [NSBundle mainBundle], @"If this is empty, the tab takes the active session’s title. Variables and function calls enclosed in \\(…) will be replaced with their evaluation. This interpolated string is evaluated in the tab’s context.", @"Explanatory text in the set-tab-title dialog");
+    [self openEditTabTitleWindowForTab:self.currentTab];
+}
+
+- (void)openEditTabTitleWindowForTab:(PTYTab *)tab {
     NSTextField *titleTextField = [[[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 400, 24 * 3)] autorelease];
+    // A sheet whose window closed never calls its completion, so drop any
+    // delegate an earlier sheet left behind.
+    [self releaseTabTitleTextFieldDelegate];
     _currentTabTitleTextFieldDelegate = [[iTermFunctionCallTextFieldDelegate alloc] initWithPathSource:[iTermVariableHistory pathSourceForContext:iTermVariablesSuggestionContextTab]
                                                                                            passthrough:nil
                                                                                          functionsOnly:NO];
@@ -9266,26 +10224,40 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     _currentTabTitleTextFieldDelegate.contextMistakeText = NSLocalizedStringWithDefaultValue(@"PseudoTerminal.TabTitleContextMistake", nil, [NSBundle mainBundle], @"This interpolated string is evaluated in the tab’s context, not the session’s context. To access variables in the current session, use currentSession.sessionVariableNameHere", @"Warning shown when a tab title interpolated string references session variables incorrectly");
     titleTextField.editable = YES;
     titleTextField.selectable = YES;
-    titleTextField.stringValue = self.currentTab.variablesScope.tabTitleOverrideFormat ?: @"";
-    alert.accessoryView = titleTextField;
-    [alert addButtonWithTitle:iTermLocalizedOK()];
-    [alert addButtonWithTitle:iTermLocalizedCancel()];
+    titleTextField.stringValue = tab.variablesScope.tabTitleOverrideFormat ?: @"";
+
+    iTermWarning *warning = [[[iTermWarning alloc] init] autorelease];
+    warning.heading = NSLocalizedStringWithDefaultValue(@"PseudoTerminal.SetTabTitle", nil, [NSBundle mainBundle], @"Set Tab Title", @"Title of the dialog for setting a tab title");
+    warning.title = NSLocalizedStringWithDefaultValue(@"PseudoTerminal.TabTitleHelp", nil, [NSBundle mainBundle], @"If this is empty, the tab takes the active session’s title. Variables and function calls enclosed in \\(…) will be replaced with their evaluation. This interpolated string is evaluated in the tab’s context.", @"Explanatory text in the set-tab-title dialog");
+    warning.actionLabels = @[ iTermLocalizedOK(), iTermLocalizedCancel() ];
+    warning.cancelLabel = iTermLocalizedCancel();
+    warning.warningType = kiTermWarningTypePersistent;
+    warning.accessory = titleTextField;
+    warning.initialFirstResponder = titleTextField;
+    warning.remoteInputs = @[ [iTermWarningRemoteInput textInputWithIdentifier:@"title"  // Localization unneeded
+                                                                         label:nil
+                                                                     textField:titleTextField] ];
+    warning.window = self.window;
+    warning.sessionGuid = tab.activeSession.guid;
     BOOL isDark;
     if ((iTermPreferencesTabStyle)[iTermPreferences intForKey:kPreferenceKeyTabStyle] == TAB_STYLE_MINIMAL) {
         isDark = self.minimalTabStyleBackgroundColor.isDark;
     } else {
         isDark = [self.window.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]] == NSAppearanceNameDarkAqua;
     }
-    alert.window.appearance = [NSAppearance appearanceNamed:isDark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+    warning.appearance = [NSAppearance appearanceNamed:isDark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
     __weak __typeof(self) weakSelf = self;
     [NSApp activateIgnoringOtherApps:YES];
-    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse returnCode) {
+    [warning runModalAsync:^(iTermWarningSelection selection, iTermWarning *finishedWarning) {
         [weakSelf releaseTabTitleTextFieldDelegate];
-        if (returnCode == NSAlertFirstButtonReturn) {
-            [weakSelf setCurrentTabTitle:titleTextField.stringValue];
+        // Nothing to rename if the tab closed while the sheet was open.
+        if (selection == kiTermWarningSelection0 && [weakSelf.tabs containsObject:tab]) {
+            [titleTextField validateEditing];
+            // Show the tab being renamed.
+            [weakSelf endTabBarSearchIfTabIsHidden:tab];
+            [weakSelf setTitle:titleTextField.stringValue ofTab:tab];
         }
     }];
-    [titleTextField.window makeFirstResponder:titleTextField];
 }
 
 - (void)releaseTabTitleTextFieldDelegate {
@@ -9294,7 +10266,71 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
 }
 
 - (void)setCurrentTabTitle:(NSString *)title {
-    [self.currentTab setTitleOverride:title];
+    [self setTitle:title ofTab:self.currentTab];
+}
+
+- (void)setTitle:(NSString *)title ofTab:(PTYTab *)tab {
+    // Only a real change to a shown tab: OK with the same title changes
+    // nothing, so no new title would arrive to check.
+    if (tab &&
+        [self isSearchingTabBar] &&
+        ![self tabIsHiddenByTabBarSearch:tab] &&
+        ![title isEqualToString:tab.variablesScope.tabTitleOverrideFormat ?: @""] &&
+        [self tabTitleFormat:title wouldChangeTitleOfTab:tab]) {
+        _uniqueIdOfTabRenamedDuringSearch = tab.uniqueId;
+        [_labelOfTabRenamedDuringSearch release];
+        _labelOfTabRenamedDuringSearch = [tab.tabViewItem.label copy];
+    }
+    RLog(@"%@: Edit Tab Title sets tab title override", tab);
+    [tab setTitleOverride:title];
+}
+
+// Whether `format` would give `tab` a different title, evaluated now. One that
+// comes out the same changes no label, so no new title would arrive to check.
+// A format that calls a function can't be evaluated right away, so it isn't
+// checked.
+- (BOOL)tabTitleFormat:(NSString *)format wouldChangeTitleOfTab:(PTYTab *)tab {
+    if (format.length == 0) {
+        // Clearing it: the session's title takes over, which can't be known
+        // here, so assume it changes.
+        return YES;
+    }
+    __block NSString *evaluated = nil;
+    iTermExpressionEvaluator *evaluator =
+        [[[iTermExpressionEvaluator alloc] initWithInterpolatedString:format
+                                                                scope:tab.variablesScope] autorelease];
+    // A zero timeout completes synchronously and makes no RPCs.
+    [evaluator evaluateWithTimeout:0
+                sideEffectsAllowed:NO
+                        completion:^(iTermExpressionEvaluator *e) {
+        evaluated = [[[NSString castFrom:e.value] retain] autorelease];
+    }];
+    return evaluated.length > 0 && ![evaluated isEqualToString:tab.title];
+}
+
+// The label of a tab the user renamed during a search arrived. If it doesn't
+// match, end the search so the tab doesn't vanish from under them.
+- (void)checkTabRenamedDuringSearch:(PTYTab *)tab {
+    if (_uniqueIdOfTabRenamedDuringSearch == 0 || tab.uniqueId != _uniqueIdOfTabRenamedDuringSearch) {
+        return;
+    }
+    if ([tab.tabViewItem.label isEqualToString:_labelOfTabRenamedDuringSearch]) {
+        // Some other title update before the new title, which can take a
+        // while to evaluate.
+        return;
+    }
+    [self forgetTabRenamedDuringSearch];
+    // The user's own rename goes by the new title, pointer or not. Only the
+    // title: it stays in the snapshot with its other text as frozen, so other
+    // changes to the tab wait like any other's.
+    NSArray *frozen = _tabBarSearchTextSnapshot[@(tab.uniqueId)];
+    if (frozen) {
+        _tabBarSearchTextSnapshot[@(tab.uniqueId)] = @[ [self tabBarSearchRawTextsForTab:tab][0], frozen[1] ];
+    }
+    if ([self tabIsHiddenByTabBarSearch:tab]) {
+        DLog(@"%@ stopped matching after the user renamed it; end the tab bar search", tab);
+        [self clearTabBarSearch];
+    }
 }
 
 - (void)tabViewDoubleClickTabBar:(NSTabView *)tabView {
@@ -9354,6 +10390,20 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     if (identifier.length == 0) {
         return nil;
     }
+    if ([iTermTabBarOrder isSectionIdentifier:identifier]) {
+        iTermTabBarOrderSection *section = _tabBarOrderSections[identifier];
+        if (!section) {
+            return nil;
+        }
+        iTermTabGroup *group = [[[iTermTabGroup alloc] initWithUniqueIdentifier:identifier
+                                                                           name:section.name
+                                                                          color:[NSColor systemGrayColor]
+                                                               parentIdentifier:nil] autorelease];
+        group.toolTip = section.toolTip;
+        group.isSectionHeading = YES;
+        group.detail = section.detail;
+        return group;
+    }
     // A parent group may have no direct members; its definition then rides its
     // sub-groups' tabs (as their parent), so any tab inside it can answer.
     for (PTYTab *aTab in [self tabs]) {
@@ -9366,6 +10416,71 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
         }
     }
     return nil;
+}
+
+// PSMTabGroupDataSource: the icon a collapsed group's chip shows in place of its
+// hidden members' icons. It is the icon of the member that most needs attention,
+// ranked by iTermTabGroupAttention.
+- (NSImage *)tabGroupAttentionImageWithIdentifier:(NSString *)identifier {
+    if (identifier.length == 0) {
+        return nil;
+    }
+    NSMutableArray<PTYTab *> *members = [NSMutableArray array];
+    NSMutableArray<iTermTabAttentionCandidate *> *candidates = [NSMutableArray array];
+    for (PTYTab *aTab in [self tabs]) {
+        if ([aTab.tabGroupID isEqualToString:identifier]) {
+            [members addObject:aTab];
+            [candidates addObject:aTab.attentionCandidate];
+        }
+    }
+    iTermTabGroupAttentionResult *result = [iTermTabGroupAttention mostUrgent:candidates];
+    if (!result) {
+        return nil;
+    }
+    if (result.kind == iTermTabIconKindBell) {
+        // The member may show a different icon, as when it died after ringing.
+        return [PTYTab bellImage];
+    }
+    if (result.kind == iTermTabIconKindDead) {
+        // A snoozed member shows its moon even after it dies.
+        return [PTYTab deadImageWithAppearance:self.window.effectiveAppearance];
+    }
+    return members[result.index].icon;
+}
+
+// PSMTabGroupDataSource
+- (BOOL)tabGroupsShowRichContent {
+    return [iTermTabGroupContent showsRichContentWithConfiguration:self.tabContentConfiguration];
+}
+
+// PSMTabGroupDataSource
+- (NSArray<PSMTabRichLine *> *)tabGroupRichLinesForSizing {
+    // Measuring tabs asks often, and the answer depends only on the settings.
+    if (!_tabGroupSizingLinesValid) {
+        [_tabGroupSizingLines release];
+        _tabGroupSizingLines = [[iTermTabGroupContent sizingLinesWithConfiguration:self.tabContentConfiguration] copy];
+        _tabGroupSizingLinesValid = YES;
+    }
+    return _tabGroupSizingLines;
+}
+
+// PSMTabGroupDataSource: the members' rich content combined (see
+// iTermTabGroupContent). Each member contributes its active session's lines,
+// as its tab would show.
+- (NSArray<PSMTabRichLine *> *)tabGroupRichLinesWithIdentifier:(NSString *)identifier {
+    if (identifier.length == 0) {
+        return nil;
+    }
+    NSMutableArray<iTermTabContentSnapshot *> *snapshots = [NSMutableArray array];
+    for (PTYTab *aTab in [self tabs]) {
+        if ([aTab.tabGroupID isEqualToString:identifier]) {
+            iTermTabContentSnapshot *snapshot = aTab.activeSession.tabContentSnapshot;
+            if (snapshot) {
+                [snapshots addObject:snapshot];
+            }
+        }
+    }
+    return [iTermTabGroupContent combinedLinesForSnapshots:snapshots configuration:self.tabContentConfiguration];
 }
 
 // Push each tab's group membership to the tab bar. The window controller is
@@ -9388,21 +10503,99 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     NSMutableArray<NSNumber *> *collapsedFlags = [NSMutableArray arrayWithCapacity:tabs.count];
     NSMutableArray<NSNumber *> *parentCollapsedFlags = [NSMutableArray arrayWithCapacity:tabs.count];
     NSMutableArray<NSTabViewItem *> *items = [NSMutableArray arrayWithCapacity:tabs.count];
+    NSMutableArray<iTermTabBarSearchTab *> *searchTabs = [NSMutableArray arrayWithCapacity:tabs.count];
+    // Gathering what tabs show isn't free, and only a search needs it.
+    const BOOL searching = [self isSearchingTabBar];
+    // With the pointer over the bar, keep what it shows (see
+    // -tabBarSearchTextsForTab:...). Otherwise apply what tabs show now,
+    // including any changes that waited for the pointer.
+    const BOOL useSnapshot = searching && _contentView.tabBarControl.pointerIsHoldingTabs;
+    if (!useSnapshot) {
+        _tabBarSearchTextsChangedUnderPointer = NO;
+    }
     for (PTYTab *aTab in tabs) {
         NSTabViewItem *item = aTab.tabViewItem;
         if (!item) {
             continue;
         }
-        NSString *parentID = aTab.nestedTabGroupParentID;
-        [identifiers addObject:(aTab.tabGroupID ?: (id)[NSNull null])];
-        [parentIdentifiers addObject:(parentID ?: (id)[NSNull null])];
         // A tab is hidden when its group or its group's parent is collapsed.
-        [collapsedFlags addObject:@(aTab.tabGroupHidden)];
-        [parentCollapsedFlags addObject:@(parentID != nil && aTab.tabGroupParentCollapsed)];
+        [searchTabs addObject:[self tabBarSearchTabForTab:aTab includingTexts:searching useSnapshot:useSnapshot store:searching]];
         [items addObject:item];
     }
+    // A search changes only what the tab bar is told, so clearing it puts
+    // the groups back as they were. Only matches are shown.
+    iTermTabBarSearchResult *result = [iTermTabBarSearch applyWithQuery:[self tabBarSearchQuery]
+                                                                   tabs:searchTabs];
+    control.searchHighlightQuery = result.isSearching ? [self tabBarSearchQuery] : nil;
+    [identifiers addObjectsFromArray:result.groupIDs];
+    [parentIdentifiers addObjectsFromArray:result.parentGroupIDs];
+    [collapsedFlags addObjectsFromArray:result.hidden];
+    [parentCollapsedFlags addObjectsFromArray:result.parentCollapsed];
+    const BOOL wasSorted = _tabBarWasSorted;
+    _tabBarWasSorted = [self tabBarIsSorted];
+    if (wasSorted && !_tabBarWasSorted && !result.isSearching && ![self tabGroupAutoExpandIsSuppressed]) {
+        // The bar shows groups again. A sorted bar doesn't expand the
+        // selected tab's group, but the selected tab is never in a collapsed
+        // group. Then start over, since what was gathered above may be out
+        // of date. The flag is already clear, so this happens once.
+        DLog(@"The tab bar shows groups again; expand the selected tab's");
+        [self expandTabGroupsHidingTab:self.currentTab];
+        [self updateTabGroups];
+        return;
+    }
+    if (_tabBarWasSorted) {
+        // Sections are chips, like groups' (the bar draws their headings
+        // itself), shown in the order given. Nothing is collapsed, so only
+        // the search hides tabs.
+        NSArray<PTYTab *> *itemTabs = [items mapWithBlock:^id(NSTabViewItem *item) {
+            return item.identifier;
+        }];
+        iTermTabBarOrderResult *order = [self tabBarOrderResultForTabs:itemTabs store:YES];
+        // A section with no match goes away, as a group does. One with a
+        // match keeps its hidden tabs too, so they don't split its run.
+        [identifiers setArray:order.sectionIdentifiers];
+        NSMutableSet<NSString *> *shownSections = [NSMutableSet set];
+        for (NSUInteger i = 0; i < items.count; i++) {
+            NSString *section = [NSString castFrom:identifiers[i]];
+            if (section && ![result.hidden[i] boolValue]) {
+                [shownSections addObject:section];
+            }
+        }
+        for (NSUInteger i = 0; i < items.count; i++) {
+            NSString *section = [NSString castFrom:identifiers[i]];
+            if (section && ![shownSections containsObject:section]) {
+                identifiers[i] = [NSNull null];
+            }
+        }
+        for (NSUInteger i = 0; i < items.count; i++) {
+            parentIdentifiers[i] = [NSNull null];
+            parentCollapsedFlags[i] = @NO;
+        }
+        NSMutableDictionary<NSString *, iTermTabBarOrderSection *> *sections = [NSMutableDictionary dictionary];
+        for (iTermTabBarOrderSection *section in order.sections) {
+            sections[section.identifier] = section;
+        }
+        [_tabBarOrderSections release];
+        _tabBarOrderSections = [sections copy];
+        control.hasSectionHeadings = (sections.count > 0);
+        control.displayOrder = [order.order mapWithBlock:^id(NSNumber *i) {
+            return items[i.integerValue];
+        }];
+    } else {
+        [_tabBarOrderSections release];
+        _tabBarOrderSections = nil;
+        control.hasSectionHeadings = NO;
+        control.displayOrder = nil;
+        // So polling sees a change when the order shows again.
+        [_tabBarOrder forgetApplied];
+    }
+    // Number the tabs as the bar now shows them, so the numbers and shortcuts
+    // stay consecutive while it's sorted and go back to the window's order after.
+    [self assignTabObjectCounts];
     [control setTabGroupIdentifiers:identifiers parentIdentifiers:parentIdentifiers forTabViewItems:items];
     [control setTabGroupCollapsedFlags:collapsedFlags parentCollapsedFlags:parentCollapsedFlags forTabViewItems:items];
+    // What the search shows is what Ctrl-Tab's switcher may list.
+    [_contentView.tabView tabViewItemsToCycleAmongDidChange];
     // Every membership change passes through here, so this keeps tmux's copy current.
     for (TmuxController *controller in [self uniqueTmuxControllers]) {
         [controller saveTabGroups];
@@ -9432,9 +10625,15 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     if (!theTab) {
         return NO;
     }
+    // Opened on one of several Shift-selected tabs: offer to group them all.
+    NSArray<NSTabViewItem *> *selectedItems = _contentView.tabBarControl.multiSelectedTabViewItems;
+    if ([selectedItems containsObject:tabViewItem]) {
+        [self addTabGroupMenuItemsToMenu:rootMenu forSelectedTabViewItems:selectedItems clickedTabViewItem:tabViewItem];
+        return YES;
+    }
     NSMenu *groupMenu = [[[NSMenu alloc] initWithTitle:@""] autorelease];
 
-    NSMenuItem *newGroupItem = [[[NSMenuItem alloc] initWithTitle:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.NewGroup", nil, [NSBundle mainBundle], @"New Group…", @"Menu item that creates a new tab group")
+    NSMenuItem *newGroupItem = [[[NSMenuItem alloc] initWithTitle:[self titleForNewTabGroupMenuItem]
                                                            action:@selector(addTabToNewGroup:)
                                                     keyEquivalent:@""] autorelease];
     newGroupItem.representedObject = tabViewItem;
@@ -9445,8 +10644,7 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     if (groups.count > 0) {
         [groupMenu addItem:[NSMenuItem separatorItem]];
         for (iTermTabGroup *group in groups) {
-            NSString *title = group.name.length > 0 ? group.name : NSLocalizedStringWithDefaultValue(@"PseudoTerminal.Untitled", nil, [NSBundle mainBundle], @"Untitled", @"Fallback title when a session or window has no name");
-            NSMenuItem *gi = [[[NSMenuItem alloc] initWithTitle:title
+            NSMenuItem *gi = [[[NSMenuItem alloc] initWithTitle:[self menuTitleForTabGroup:group]
                                                          action:@selector(addTabToExistingGroup:)
                                                   keyEquivalent:@""] autorelease];
             gi.representedObject = @{ @"tab": tabViewItem, @"group": group.uniqueIdentifier };
@@ -9477,12 +10675,7 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     }
 
     if (theTab.tabGroupID) {
-        NSMenuItem *renameItem = [[[NSMenuItem alloc] initWithTitle:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.RenameGroup", nil, [NSBundle mainBundle], @"Rename Group…", @"Menu item that renames a tab group")
-                                                            action:@selector(renameTabGroup:)
-                                                     keyEquivalent:@""] autorelease];
-        renameItem.representedObject = tabViewItem;
-        renameItem.target = self;
-        [rootMenu addItem:renameItem];
+        [self addRenameTabGroupMenuItemToMenu:rootMenu forTabViewItem:tabViewItem];
 
         NSMenuItem *removeItem = [[[NSMenuItem alloc] initWithTitle:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.RemoveTabFromGroup", nil, [NSBundle mainBundle], @"Remove Tab from Group", @"Menu item that removes a tab from its group")
                                                              action:@selector(removeTabFromGroup:)
@@ -9494,22 +10687,123 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     return YES;
 }
 
+- (NSString *)titleForNewTabGroupMenuItem {
+    return NSLocalizedStringWithDefaultValue(@"PseudoTerminal.NewGroup", nil, [NSBundle mainBundle], @"New Group…", @"Menu item that creates a new tab group");
+}
+
+- (NSString *)menuTitleForTabGroup:(iTermTabGroup *)group {
+    return group.name.length > 0 ? group.name : NSLocalizedStringWithDefaultValue(@"PseudoTerminal.Untitled", nil, [NSBundle mainBundle], @"Untitled", @"Fallback title when a session or window has no name");
+}
+
+// Rename Group… for the group `tabViewItem`'s tab belongs to.
+- (void)addRenameTabGroupMenuItemToMenu:(NSMenu *)rootMenu forTabViewItem:(NSTabViewItem *)tabViewItem {
+    NSMenuItem *renameItem = [[[NSMenuItem alloc] initWithTitle:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.RenameGroup", nil, [NSBundle mainBundle], @"Rename Group…", @"Menu item that renames a tab group")
+                                                        action:@selector(renameTabGroup:)
+                                                 keyEquivalent:@""] autorelease];
+    renameItem.representedObject = tabViewItem;
+    renameItem.target = self;
+    [rootMenu addItem:renameItem];
+}
+
+// The tab group items of the context menu of a tab that is one of several
+// Shift-selected tabs. "Add Tabs to Group" and "Remove Tabs from Group" act on
+// all of `selectedItems`; Rename Group… still renames the clicked tab's group.
+- (void)addTabGroupMenuItemsToMenu:(NSMenu *)rootMenu
+           forSelectedTabViewItems:(NSArray<NSTabViewItem *> *)selectedItems
+                clickedTabViewItem:(NSTabViewItem *)clickedItem {
+    NSArray<PTYTab *> *selectedTabs = [self tabsForTabViewItems:selectedItems];
+    NSMenu *groupMenu = [[[NSMenu alloc] initWithTitle:@""] autorelease];
+
+    NSMenuItem *newGroupItem = [[[NSMenuItem alloc] initWithTitle:[self titleForNewTabGroupMenuItem]
+                                                           action:@selector(addSelectedTabsToNewGroup:)
+                                                    keyEquivalent:@""] autorelease];
+    newGroupItem.representedObject = @{ @"tabs": selectedItems, @"clicked": clickedItem };
+    newGroupItem.target = self;
+    [groupMenu addItem:newGroupItem];
+
+    NSArray<iTermTabGroup *> *groups = [self tabGroupsInWindow];
+    if (groups.count > 0) {
+        [groupMenu addItem:[NSMenuItem separatorItem]];
+        for (iTermTabGroup *group in groups) {
+            NSMenuItem *gi = [[[NSMenuItem alloc] initWithTitle:[self menuTitleForTabGroup:group]
+                                                         action:@selector(addSelectedTabsToExistingGroup:)
+                                                  keyEquivalent:@""] autorelease];
+            gi.representedObject = @{ @"tabs": selectedItems, @"group": group.uniqueIdentifier };
+            gi.target = self;
+            // Sub-groups follow their parent, indented beneath it.
+            gi.indentationLevel = group.parentIdentifier.length > 0 ? 1 : 0;
+            // Checked when every selected tab is already in the group, a dash when
+            // only some are.
+            NSUInteger membersInGroup = 0;
+            for (PTYTab *aTab in selectedTabs) {
+                if ([aTab.tabGroupID isEqualToString:group.uniqueIdentifier]) {
+                    membersInGroup++;
+                }
+            }
+            if (membersInGroup == selectedTabs.count) {
+                gi.state = NSControlStateValueOn;
+            } else if (membersInGroup > 0) {
+                gi.state = NSControlStateValueMixed;
+            } else {
+                gi.state = NSControlStateValueOff;
+            }
+            [groupMenu addItem:gi];
+        }
+    }
+
+    NSMenuItem *groupRoot = [[[NSMenuItem alloc] initWithTitle:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.AddTabsToGroup", nil, [NSBundle mainBundle], @"Add Tabs to Group", @"Menu item that adds all the selected tabs to a group. Shown in a tab’s context menu when several tabs were selected by Shift-clicking.")
+                                                        action:nil
+                                                 keyEquivalent:@""] autorelease];
+    [rootMenu addItem:groupRoot];
+    [rootMenu setSubmenu:groupMenu forItem:groupRoot];
+
+    PTYTab *clickedTab = [clickedItem identifier];
+    if (clickedTab.tabGroupID) {
+        [self addRenameTabGroupMenuItemToMenu:rootMenu forTabViewItem:clickedItem];
+    }
+    BOOL anyGrouped = NO;
+    for (PTYTab *aTab in selectedTabs) {
+        if (aTab.tabGroupID) {
+            anyGrouped = YES;
+            break;
+        }
+    }
+    if (anyGrouped) {
+        NSMenuItem *removeItem = [[[NSMenuItem alloc] initWithTitle:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.RemoveTabsFromGroup", nil, [NSBundle mainBundle], @"Remove Tabs from Group", @"Menu item that removes all the selected tabs from their groups. Shown in a tab’s context menu when several tabs were selected by Shift-clicking.")
+                                                             action:@selector(removeSelectedTabsFromGroup:)
+                                                      keyEquivalent:@""] autorelease];
+        removeItem.representedObject = selectedItems;
+        removeItem.target = self;
+        [rootMenu addItem:removeItem];
+    }
+}
+
 - (void)addTabToNewGroup:(id)sender {
     NSTabViewItem *tabViewItem = [sender representedObject];
     [self addTab:[tabViewItem identifier] toNewGroupWithDefaultName:[tabViewItem label]];
+}
+
+// Asks for the name of a new tab group, suggesting `label` (a tab's title).
+// Returns nil if the user cancelled.
+- (NSString *)promptForNewTabGroupNameSuggesting:(NSString *)label {
+    NSString *defaultName = label.length > 0 ? label : NSLocalizedStringWithDefaultValue(@"PseudoTerminal.Group", nil, [NSBundle mainBundle], @"Group", @"Default name for a new tab group");
+    return [self promptForTabGroupName:defaultName title:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.NewTabGroup", nil, [NSBundle mainBundle], @"New Tab Group", @"Title of the dialog for creating a new tab group")];
 }
 
 - (void)addTab:(PTYTab *)theTab toNewGroupWithDefaultName:(NSString *)label {
     if (!theTab) {
         return;
     }
-    NSString *defaultName = label.length > 0 ? label : NSLocalizedStringWithDefaultValue(@"PseudoTerminal.Group", nil, [NSBundle mainBundle], @"Group", @"Default name for a new tab group");
-    NSString *name = [self promptForTabGroupName:defaultName title:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.NewTabGroup", nil, [NSBundle mainBundle], @"New Tab Group", @"Title of the dialog for creating a new tab group")];
+    NSString *name = [self promptForNewTabGroupNameSuggesting:label];
     if (!name) {
         return;  // user cancelled
     }
-    NSString *gid = [self addTab:theTab toNewGroupWithName:name];
-    RLog(@"tabGroup: New Group %@ (%@) from tab %@", gid, name, defaultName);
+    [self endTabBarSearchIfTabIsHidden:theTab];
+    __block NSString *gid = nil;
+    [self performUserChangeToTabs:@[ theTab ] block:^{
+        gid = [self addTab:theTab toNewGroupWithName:name];
+    }];
+    RLog(@"tabGroup: New Group %@ (%@) from tab %@", gid, RLogRedact(name, @"[name]"), RLogRedact(label, @"[title]"));
 }
 
 - (NSString *)addTab:(PTYTab *)theTab toNewGroupWithName:(NSString *)name {
@@ -9537,7 +10831,145 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     if (!name) {
         return;  // user cancelled
     }
-    [self groupTabs:@[ theTab ] withName:name color:[self nextTabGroupColorForParentGroupID:parentID movingTabs:@[ theTab ]] parentGroupID:parentID];
+    [self endTabBarSearchIfTabIsHidden:theTab];
+    [self performUserChangeToTabs:@[ theTab ] block:^{
+        [self groupTabs:@[ theTab ] withName:name color:[self nextTabGroupColorForParentGroupID:parentID movingTabs:@[ theTab ]] parentGroupID:parentID];
+    }];
+}
+
+// Make `founder` the first member of a new group named `name`, then put the rest
+// of `tabs` in it. The founder may be leaving another group, and the others join
+// as they would an existing group, so the order is repaired afterward.
+- (void)startTabGroupNamed:(NSString *)name
+                   withTab:(PTYTab *)founder
+                addingTabs:(NSArray<PTYTab *> *)tabs {
+    founder.tabGroupID = [[NSUUID UUID] UUIDString];
+    founder.tabGroupName = name;
+    founder.tabGroupColor = [self nextTabGroupColorForParentGroupID:nil movingTabs:tabs];
+    founder.tabGroupCollapsed = NO;
+    // A brand-new group is top-level, even if the founder came from a sub-group.
+    // The other tabs copy the founder's parent when they join, so clear it first.
+    [founder clearTabGroupParent];
+    [self addTabs:tabs toTabGroupWithID:founder.tabGroupID];
+}
+
+// The tabs of `items` that are still in this window, in the same order. A menu
+// holds its items, so this guards against a tab that closed or moved away
+// before the user chose one.
+- (NSArray<PTYTab *> *)tabsForTabViewItems:(NSArray<NSTabViewItem *> *)items {
+    NSArray<PTYTab *> *tabs = [self tabs];
+    NSMutableArray<PTYTab *> *result = [NSMutableArray array];
+    for (NSTabViewItem *item in items) {
+        PTYTab *aTab = [item identifier];
+        if (aTab && [tabs containsObject:aTab]) {
+            [result addObject:aTab];
+        }
+    }
+    return result;
+}
+
+// The tab that starts a new group made from a selection: the right-clicked one,
+// as New Group… does for a single tab, or the first if that one is gone.
+- (PTYTab *)founderOfNewGroupAmongTabs:(NSArray<PTYTab *> *)tabs
+                    clickedTabViewItem:(NSTabViewItem *)clickedItem {
+    PTYTab *clickedTab = [clickedItem identifier];
+    return [tabs containsObject:clickedTab] ? clickedTab : tabs.firstObject;
+}
+
+// New Group… from the context menu of one of several Shift-selected tabs.
+- (void)addSelectedTabsToNewGroup:(id)sender {
+    NSDictionary *selection = [sender representedObject];
+    PTYTab *founder = [self founderOfNewGroupAmongTabs:[self tabsForTabViewItems:selection[@"tabs"]]
+                                    clickedTabViewItem:selection[@"clicked"]];
+    if (!founder) {
+        return;
+    }
+    NSString *name = [self promptForNewTabGroupNameSuggesting:[founder.tabViewItem label]];
+    if (!name) {
+        return;  // user cancelled; the tabs stay selected
+    }
+    // Tabs can close or move to another window while the prompt is up, so
+    // which tabs to group is worked out again now.
+    [self addSelectedTabs:selection toNewGroupNamed:name];
+}
+
+// `selection` is the represented object of the New Group… item: the selected
+// tab view items under "tabs" and the right-clicked one under "clicked".
+- (void)addSelectedTabs:(NSDictionary *)selection toNewGroupNamed:(NSString *)name {
+    NSArray<PTYTab *> *tabs = [self tabsForTabViewItems:selection[@"tabs"]];
+    PTYTab *founder = [self founderOfNewGroupAmongTabs:tabs clickedTabViewItem:selection[@"clicked"]];
+    if (!founder) {
+        return;
+    }
+    [self performUserChangeToTabs:tabs block:^{
+        [self startTabGroupNamed:name withTab:founder addingTabs:tabs];
+    }];
+    RLog(@"tabGroup: New Group %@ (%@) from %@ selected tabs", founder.tabGroupID, RLogRedact(name, @"[name]"), @(tabs.count));
+}
+
+- (void)addSelectedTabsToExistingGroup:(id)sender {
+    NSDictionary *rep = [sender representedObject];
+    NSArray<PTYTab *> *tabs = [self tabsForTabViewItems:rep[@"tabs"]];
+    NSString *groupID = rep[@"group"];
+    RLog(@"tabGroup: adding %@ selected tabs to existing group %@", @(tabs.count), groupID);
+    [self performUserChangeToTabs:tabs block:^{
+        [self addTabs:tabs toTabGroupWithID:groupID];
+    }];
+}
+
+// Put each of `tabs` in the group `groupID`, which must already have a member,
+// the way -addTabToExistingGroup: puts in one tab: each takes on the group's
+// name, color, collapsed state, and whether it is pinned. Then the order is
+// repaired once for all of them.
+- (void)addTabs:(NSArray<PTYTab *> *)tabs toTabGroupWithID:(NSString *)groupID {
+    PTYTab *existingMember = [self tabsInGroup:groupID].firstObject;
+    if (!existingMember) {
+        [_contentView.tabBarControl clearTabMultiSelection];
+        return;
+    }
+    // A tab whose pinned state changes to match the group moves to the pinned
+    // boundary. Pinning from left to right and unpinning from right to left puts
+    // each next to the one before, so the tabs keep their order (as in
+    // -togglePinTab:).
+    const BOOL groupIsPinned = existingMember.isPinned;
+    NSArray<PTYTab *> *ordered = groupIsPinned ? tabs : tabs.reverseObjectEnumerator.allObjects;
+    for (PTYTab *aTab in ordered) {
+        if ([aTab.tabGroupID isEqualToString:groupID]) {
+            continue;
+        }
+        aTab.tabGroupID = groupID;
+        [self reconcileTabGroupDefinitionForTab:aTab];
+    }
+    [_contentView.tabBarControl clearTabMultiSelection];
+    [self updateTabColors];
+    [self tabsDidReorder];
+    [self expandTabGroupIfSelectedTabIsCollapsed];
+}
+
+- (void)removeSelectedTabsFromGroup:(id)sender {
+    NSArray<PTYTab *> *tabs = [self tabsForTabViewItems:[sender representedObject]];
+    [self performUserChangeToTabs:tabs block:^{
+        [self removeTabsFromTheirGroups:tabs];
+    }];
+}
+
+// Take each of `tabs` out of its group, the way -removeTabFromGroup:label:
+// does for one tab, and end the multiple selection.
+- (void)removeTabsFromTheirGroups:(NSArray<PTYTab *> *)tabs {
+    for (PTYTab *aTab in tabs) {
+        if (!aTab.tabGroupID) {
+            continue;
+        }
+        RLog(@"tabGroup: removed selected tab %@ from group %@", RLogRedact([aTab.tabViewItem label], @"[title]"), aTab.tabGroupID);
+        // Leaving a sub-group puts the tab directly in the parent group; leaving
+        // a top-level group ungroups it (as in -removeTabFromGroup:label:).
+        aTab.tabGroupID = aTab.tabGroupParentID;
+        [self reconcileTabGroupDefinitionForTab:aTab];
+    }
+    [_contentView.tabBarControl clearTabMultiSelection];
+    [self updateTabColors];
+    // Keep each group that lost members in one block (see -removeTabFromGroup:label:).
+    [self tabsDidReorder];
 }
 
 - (void)addTabToExistingGroup:(id)sender {
@@ -9548,12 +10980,14 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     if (!theTab || !groupID) {
         return;
     }
-    theTab.tabGroupID = groupID;
-    RLog(@"tabGroup: added tab %@ to existing group %@", [tabViewItem label], groupID);
-    // Copy the definition from an existing member, repair contiguity (the added
-    // tab may be far from the group), and expand if the active tab just joined a
-    // collapsed group so it is never hidden.
-    [self finalizeTabGroupMembershipChangeForTab:theTab];
+    RLog(@"tabGroup: added tab %@ to existing group %@", RLogRedact([tabViewItem label], @"[title]"), groupID);
+    [self performUserChangeToTabs:@[ theTab ] block:^{
+        theTab.tabGroupID = groupID;
+        // Copy the definition from an existing member, repair contiguity (the
+        // added tab may be far from the group), and expand if the active tab
+        // just joined a collapsed group so it is never hidden.
+        [self finalizeTabGroupMembershipChangeForTab:theTab];
+    }];
 }
 
 // Rename every tab in the group, since the name is carried per-member.
@@ -9629,14 +11063,20 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
 
 - (void)removeTabFromGroup:(id)sender {
     NSTabViewItem *tabViewItem = [sender representedObject];
-    [self removeTabFromGroup:[tabViewItem identifier] label:[tabViewItem label]];
+    PTYTab *theTab = [tabViewItem identifier];
+    if (!theTab) {
+        return;
+    }
+    [self performUserChangeToTabs:@[ theTab ] block:^{
+        [self removeTabFromGroup:theTab label:[tabViewItem label]];
+    }];
 }
 
 - (void)removeTabFromGroup:(PTYTab *)theTab label:(NSString *)label {
     if (!theTab) {
         return;
     }
-    RLog(@"tabGroup: removed tab %@ from group %@", label, theTab.tabGroupID);
+    RLog(@"tabGroup: removed tab %@ from group %@", RLogRedact(label, @"[title]"), theTab.tabGroupID);
     // Leaving a sub-group puts the tab directly in the parent group; leaving a
     // top-level group ungroups it.
     theTab.tabGroupID = theTab.tabGroupParentID;
@@ -9703,7 +11143,7 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
         }
     }
     RLog(@"tabGroup: grouped %@ tabs into new group %@ (%@) parent=%@",
-         @(tabs.count), gid, name, parentCarrier ? parentGroupID : @"(none)");
+         @(tabs.count), gid, RLogRedact(name, @"[name]"), parentCarrier ? parentGroupID : @"(none)");
     [self updateTabColors];
     // The members are likely scattered (the initial tab plus tabs appended at
     // the end); repair the contiguity invariant so they become one block.
@@ -9724,6 +11164,63 @@ hidingToolbeltShouldResizeWindow:(BOOL)hidingToolbeltShouldResizeWindow
     }
     *groupIDsOut = groupIDs;
     *parentIDsOut = parentIDs;
+}
+
+// Make top-level every group that both has a parent and is itself a parent
+// (nesting is one level deep), keeping its own sub-groups under it. Returns YES
+// if anything changed; the caller must then run -tabsDidReorder (or already be
+// in it) so the order follows the repaired hierarchy.
+- (BOOL)repairTabGroupNestingDepthAfter:(NSString *)context {
+    NSArray *groupIDs = nil;
+    NSArray *parentIDs = nil;
+    [self getTabGroupIDs:&groupIDs parentIDs:&parentIDs];
+    NSArray<iTermTabGroupNestingRepair *> *repairs =
+        [iTermTabGroupNesting nestingDepthRepairsWithGroupIDs:groupIDs parentIDs:parentIDs];
+    if (repairs.count == 0) {
+        return NO;
+    }
+    NSMutableArray<NSString *> *hierarchy = [NSMutableArray array];
+    [[self tabs] enumerateObjectsUsingBlock:^(PTYTab *tab, NSUInteger i, BOOL *stop) {
+        [hierarchy addObject:[NSString stringWithFormat:@"%@/%@",
+                              tab.nestedTabGroupParentID ?: @"-",
+                              tab.tabGroupID ?: @"-"]];
+    }];
+    // This only happens when there is a bug, so the stack trace is affordable
+    // and is the best clue to which operation caused it.
+    RLog(@"tabGroup: nesting deeper than one level after %@; moving %@. parent/group per tab: [%@]\n%@",
+         context,
+         [repairs componentsJoinedByString:@", "],
+         [hierarchy componentsJoinedByString:@", "],
+         [[NSThread callStackSymbols] componentsJoinedByString:@"\n"]);
+    for (iTermTabGroupNestingRepair *repair in repairs) {
+        NSString *parentID = repair.newParentID;
+        // A move under a parent copies its definition from a tab that already
+        // carries it. The planner only moves a group under a parent that some
+        // other tab is in, so the carrier exists.
+        PTYTab *parentCarrier = nil;
+        if (parentID) {
+            for (PTYTab *aTab in [self tabs]) {
+                if ([aTab isInTabGroup:parentID]) {
+                    parentCarrier = aTab;
+                    break;
+                }
+            }
+        }
+        for (PTYTab *tab in [self tabs]) {
+            if (![tab.tabGroupID isEqualToString:repair.groupID]) {
+                continue;
+            }
+            if (!parentCarrier) {
+                [tab clearTabGroupParent];
+                continue;
+            }
+            tab.tabGroupParentID = parentID;
+            tab.tabGroupParentName = [parentCarrier nameOfTabGroup:parentID];
+            tab.tabGroupParentColor = [parentCarrier colorOfTabGroup:parentID];
+            tab.tabGroupParentCollapsed = [parentCarrier isTabGroupCollapsed:parentID];
+        }
+    }
+    return YES;
 }
 
 // Why `groupID` can't be nested in `parentID` (nil: made top-level), or nil if
@@ -9987,7 +11484,9 @@ deferringExpansion:(BOOL)deferExpansion {
     // that is collapsed, else its own group.
     NSString *parentID = current.nestedTabGroupParentID;
     NSString *groupID = (parentID && current.tabGroupParentCollapsed) ? parentID : current.tabGroupID;
-    if (groupID.length > 0 && [current isTabGroupCollapsed:groupID]) {
+    // During a search the selected tab can stay in a collapsed group; the
+    // search's end expands it.
+    if (groupID.length > 0 && [current isTabGroupCollapsed:groupID] && ![self isSearchingTabBar] && ![self tabBarIsSorted]) {
         // Keep the group collapsed by moving the selection out of it, as collapsing it by hand
         // would. If there's nowhere to move it, the group stays expanded.
         for (PTYTab *member in [self tabsInGroup:groupID]) {
@@ -10032,7 +11531,9 @@ deferringExpansion:(BOOL)deferExpansion {
     });
     NSSet<PTYTab *> *moving = [NSSet setWithArray:movingTabs];
     NSArray<iTermTabGroup *> *groups = [[self tabGroupsInWindow] filteredArrayUsingBlock:^BOOL(iTermTabGroup *group) {
-        if (moving.count == 0 || [group.uniqueIdentifier isEqualToString:parentGroupID]) {
+        // parentGroupID is nil for a top-level group. -isEqualToString: is
+        // declared nonnull and returns NO for nil.
+        if (moving.count == 0 || (parentGroupID && [group.uniqueIdentifier isEqualToString:parentGroupID])) {
             return YES;
         }
         return [[self tabsInGroup:group.uniqueIdentifier] anyWithBlock:^BOOL(PTYTab *tab) {
@@ -10246,6 +11747,12 @@ deferringExpansion:(BOOL)deferExpansion {
     // reordering within one, and keeping a lone one-tab group.
     if (insideGroup.length > 0) {
         resolved = insideGroup;
+    } else if ([self isSearchingTabBar]) {
+        // Outside every group the bar shows. The order-only rule would read
+        // groups the search hides, so the tab could join one the user can't
+        // see. Leave it ungrouped; the contiguity repair moves it out of any
+        // hidden group's run, which keeps it between the same shown tabs.
+        resolved = nil;
     } else {
         NSMutableArray *order = [NSMutableArray arrayWithCapacity:tabs.count];
         NSMutableArray *parents = [NSMutableArray arrayWithCapacity:tabs.count];
@@ -10255,11 +11762,14 @@ deferringExpansion:(BOOL)deferExpansion {
         }
         resolved = [iTermTabGroupContiguity resolvedGroupForTabAt:index order:order parents:parents];
     }
-    if (resolved == droppedTab.tabGroupID || [resolved isEqualToString:droppedTab.tabGroupID]) {
+    // A tab in no group has a nil group ID. -isEqualToString: requires a
+    // string, so it is asked only when the tab has a group ID.
+    NSString *const currentGroup = droppedTab.tabGroupID;
+    if (resolved == currentGroup || (currentGroup && [resolved isEqualToString:currentGroup])) {
         return;
     }
     RLog(@"tabGroup: dropped tab %@ membership %@ -> %@",
-         [droppedTab.tabViewItem label],
+         RLogRedact([droppedTab.tabViewItem label], @"[title]"),
          droppedTab.tabGroupID ?: @"(none)",
          resolved ?: @"(none)");
     droppedTab.tabGroupID = resolved;
@@ -10389,9 +11899,22 @@ deferringExpansion:(BOOL)deferExpansion {
         @[NSLocalizedStringWithDefaultValue(@"PseudoTerminal.RemoveAllTabsFromGroup", nil, [NSBundle mainBundle], @"Remove All Tabs from Group", @"Menu item that removes all tabs from a group"), @"ungroupTabGroup:"],
         @[@"-", @""],
         @[NSLocalizedStringWithDefaultValue(@"PseudoTerminal.CloseGroup", nil, [NSBundle mainBundle], @"Close Group", @"Menu item that closes a tab group"), @"closeTabGroup:"],
-        @[NSLocalizedStringWithDefaultValue(@"PseudoTerminal.CloseOtherTabs", nil, [NSBundle mainBundle], @"Close Other Tabs", @"Menu item that closes tabs other than the current one"), @"closeTabsOutsideGroup:"],
+        @[NSLocalizedStringWithDefaultValue(@"PseudoTerminal.CloseOtherTabs", nil, [NSBundle mainBundle], @"Close Other Tabs", @"Menu item that closes every tab except the right-clicked tab, except the selected tabs when several are selected, or (in a tab group’s menu) except the group"), @"closeTabsOutsideGroup:"],
         @[closeAfterTitle, @"closeTabsRightOfGroup:"],
     ];
+    if ([self isSearchingTabBar]) {
+        // A search shows the group expanded whatever its state, so a title
+        // from its state could contradict what's shown. Leave the item out,
+        // with the separator after it.
+        NSMutableArray<NSArray<NSString *> *> *filtered = [[specs mutableCopy] autorelease];
+        const NSUInteger i = [filtered indexOfObjectPassingTest:^BOOL(NSArray<NSString *> *spec, NSUInteger idx, BOOL *stop) {
+            return [spec[1] isEqualToString:@"expandTabGroupFromMenu:"] || [spec[1] isEqualToString:@"collapseTabGroupFromMenu:"];
+        }];
+        if (i != NSNotFound) {
+            [filtered removeObjectsInRange:NSMakeRange(i, 2)];
+        }
+        specs = filtered;
+    }
     for (NSArray<NSString *> *spec in specs) {
         if ([spec[0] isEqualToString:@"-"]) {
             [menu addItem:[NSMenuItem separatorItem]];
@@ -10406,6 +11929,11 @@ deferringExpansion:(BOOL)deferExpansion {
         // move the active selection to), so disable the item there.
         if ([spec[1] isEqualToString:@"collapseTabGroupFromMenu:"] &&
             [self tabGroupIsWholeWindow:groupID]) {
+            mi.enabled = NO;
+        }
+        // A search shows every group with a match expanded, and closing
+        // tabs would close ones it hides.
+        if ([[self tabActionsDisabledDuringSearch] containsObject:spec[1]] && [self isSearchingTabBar]) {
             mi.enabled = NO;
         }
         [menu addItem:mi];
@@ -10427,8 +11955,13 @@ deferringExpansion:(BOOL)deferExpansion {
 - (void)addTabGroupNestingItemsToMenu:(NSMenu *)menu forGroupID:(NSString *)groupID {
     NSMenu *submenu = [[[NSMenu alloc] initWithTitle:@""] autorelease];
     for (iTermTabGroup *group in [self tabGroupsInWindow]) {
-        if (group.parentIdentifier ||
-            [group.uniqueIdentifier isEqualToString:[self parentIDOfTabGroup:groupID]] ||
+        if (group.parentIdentifier) {
+            continue;
+        }
+        // A top-level group has no parent ID. -isEqualToString: is declared
+        // nonnull and returns NO for nil.
+        NSString *currentParentID = [self parentIDOfTabGroup:groupID];
+        if ((currentParentID && [group.uniqueIdentifier isEqualToString:currentParentID]) ||
             [self reasonTabGroup:groupID cannotMoveToParent:group.uniqueIdentifier]) {
             continue;
         }
@@ -10458,11 +11991,19 @@ deferringExpansion:(BOOL)deferExpansion {
 }
 
 - (void)moveTabGroupIntoGroupFromMenu:(id)sender {
+    if ([self isSearchingTabBar]) {
+        // It would move members the search hides. The menu item is disabled.
+        return;
+    }
     NSDictionary *rep = [sender representedObject];
     [self moveTabGroup:rep[@"group"] toParent:rep[@"parent"] order:nil];
 }
 
 - (void)moveTabGroupOutOfParentFromMenu:(id)sender {
+    if ([self isSearchingTabBar]) {
+        // It would move members the search hides. The menu item is disabled.
+        return;
+    }
     [self moveTabGroup:[sender representedObject] toParent:nil order:nil];
 }
 
@@ -10526,6 +12067,18 @@ deferringExpansion:(BOOL)deferExpansion {
 - (void)collapseTabGroup:(NSString *)groupID animated:(BOOL)animated {
     NSArray<PTYTab *> *members = [self tabsInGroup:groupID];
     if (members.count == 0) {
+        return;
+    }
+    if ([self tabBarIsSorted]) {
+        // A sorted bar shows no groups, so collapsing wouldn't show, but
+        // would move the selection out of the group.
+        DLog(@"Ignore collapse of %@ in a sorted tab bar", groupID);
+        return;
+    }
+    if ([self isSearchingTabBar] &&
+        [members allWithBlock:^BOOL(PTYTab *member) { return [member isTabGroupCollapsed:groupID]; }]) {
+        // Already collapsed. During a search the selected tab can be in it,
+        // and must not be moved out for nothing.
         return;
     }
     if ([members containsObject:self.currentTab]) {
@@ -10607,6 +12160,25 @@ deferringExpansion:(BOOL)deferExpansion {
 }
 
 - (void)toggleTabGroupCollapsed:(NSString *)groupID {
+    // A sorted bar's headings aren't groups. Clicking one does nothing.
+    if ([iTermTabBarOrder isSectionIdentifier:groupID]) {
+        DLog(@"Ignore a click on heading %@", groupID);
+        return;
+    }
+    // A sorted bar shows no groups, so a change wouldn't show.
+    if ([self tabBarIsSorted]) {
+        DLog(@"Ignore collapse toggle of %@ in a sorted tab bar", groupID);
+        NSBeep();
+        return;
+    }
+    // A search shows groups expanded whatever their state, so a change
+    // wouldn't show, and would change what clearing the search restores.
+    // Beep so the click doesn't look broken.
+    if ([self isSearchingTabBar]) {
+        DLog(@"Ignore collapse toggle of %@ during a search", groupID);
+        NSBeep();
+        return;
+    }
     NSArray<PTYTab *> *members = [self tabsInGroup:groupID];
     if (members.count == 0) {
         return;
@@ -10653,6 +12225,11 @@ deferringExpansion:(BOOL)deferExpansion {
 // active tab inside a collapsed group. Called from the tear-off/move/restore
 // sites where AppKit's per-item auto-select can't be relied on.
 - (void)expandTabGroupIfSelectedTabIsCollapsed {
+    if ([self isSearchingTabBar] || [self tabBarIsSorted]) {
+        // Selecting during a search doesn't expand groups; the search's end
+        // expands the selected tab's (-updateTabGroupsForSearch).
+        return;
+    }
     [self expandTabGroupsHidingTab:self.currentTab];
 }
 
@@ -10713,7 +12290,11 @@ deferringExpansion:(BOOL)deferExpansion {
                 break;
             }
         }
-        const BOOL collapsed = allCollapsed && ![members containsObject:current];
+        // The selected tab's group expands, except during a search, whose end
+        // expands it (-updateTabGroupsForSearch).
+        // Likewise in a sorted bar, which doesn't show groups.
+        const BOOL holdsSelection = [members containsObject:current] && ![self isSearchingTabBar] && ![self tabBarIsSorted];
+        const BOOL collapsed = allCollapsed && !holdsSelection;
         for (PTYTab *member in members) {
             [member setCollapsed:collapsed ofTabGroup:gid];
         }
@@ -10727,10 +12308,20 @@ deferringExpansion:(BOOL)deferExpansion {
 }
 
 - (void)collapseTabGroupFromMenu:(id)sender {
+    if ([self isSearchingTabBar]) {
+        return;
+    }
+    if ([self tabBarIsSorted]) {
+        NSBeep();
+        return;
+    }
     [self collapseTabGroup:[sender representedObject] animated:YES];
 }
 
 - (void)expandTabGroupFromMenu:(id)sender {
+    if ([self isSearchingTabBar]) {
+        return;
+    }
     [self expandTabGroup:[sender representedObject] animated:YES];
 }
 
@@ -10752,18 +12343,29 @@ deferringExpansion:(BOOL)deferExpansion {
     if (!name) {
         return;  // cancelled
     }
-    for (PTYTab *member in members) {
-        [member setName:name ofTabGroup:groupID];
-    }
-    RLog(@"tabGroup: renamed group %@ to %@", groupID, name);
-    [self updateTabColors];
-    // The chip's width is derived from the name, so re-derive and relay out the
-    // chips now; otherwise the chip keeps its old width until some later relayout
-    // (e.g. switching away and back to the app).
-    [self relayoutTabGroupChipsSynchronously];
+    [self userRenamedTabGroup:groupID toName:name];
+}
+
+- (void)userRenamedTabGroup:(NSString *)groupID toName:(NSString *)name {
+    NSArray<PTYTab *> *members = [self tabsInGroup:groupID];
+    [self performUserChangeToTabs:members block:^{
+        for (PTYTab *member in members) {
+            [member setName:name ofTabGroup:groupID];
+        }
+        RLog(@"tabGroup: renamed group %@ to %@", groupID, RLogRedact(name, @"[name]"));
+        [self updateTabColors];
+        // The chip's width is derived from the name, so re-derive and relay out
+        // the chips now; otherwise the chip keeps its old width until some later
+        // relayout (e.g. switching away and back to the app).
+        [self relayoutTabGroupChipsSynchronously];
+    }];
 }
 
 - (void)ungroupTabGroup:(id)sender {
+    if ([self isSearchingTabBar]) {
+        // It would act on members the search hides. The menu item is disabled.
+        return;
+    }
     NSString *groupID = [sender representedObject];
     for (PTYTab *member in [self tabsInGroup:groupID]) {
         // Dissolving a sub-group leaves its tabs in the parent group; dissolving
@@ -10776,6 +12378,10 @@ deferringExpansion:(BOOL)deferExpansion {
 }
 
 - (void)moveTabGroupToNewWindow:(id)sender {
+    if ([self isSearchingTabBar]) {
+        // It would act on members the search hides. The menu item is disabled.
+        return;
+    }
     NSString *groupID = [sender representedObject];
     NSArray<PTYTab *> *members = [self tabsInGroup:groupID];
     if (members.count == 0) {
@@ -10788,6 +12394,10 @@ deferringExpansion:(BOOL)deferExpansion {
 }
 
 - (void)saveTabGroupAsWindowArrangement:(id)sender {
+    if ([self isSearchingTabBar]) {
+        // It would act on members the search hides. The menu item is disabled.
+        return;
+    }
     NSString *groupID = [sender representedObject];
     NSArray<PTYTab *> *members = [self tabsInGroup:groupID];
     if (members.count == 0) {
@@ -10817,6 +12427,10 @@ deferringExpansion:(BOOL)deferExpansion {
 }
 
 - (void)duplicateTabGroup:(id)sender {
+    if ([self isSearchingTabBar]) {
+        // It would act on members the search hides. The menu item is disabled.
+        return;
+    }
     if (_layoutLocked) {
         RLog(@"Layout is locked, refusing to duplicate group");
         return;
@@ -10891,14 +12505,23 @@ deferringExpansion:(BOOL)deferExpansion {
 }
 
 - (void)closeTabGroup:(id)sender {
+    if ([self isSearchingTabBar]) {
+        // It would close tabs the search hides. The menu item is disabled.
+        return;
+    }
     // Close every member, including pinned ones -- the pinned tabs are the group.
     [self closeTabs:[self tabsInGroup:[sender representedObject]]
         confirmWith:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.CloseTabGroupPrompt", nil, [NSBundle mainBundle], @"Close this tab group?", @"Confirmation prompt for closing a tab group")
       skippingPinned:NO
-       alwaysConfirm:YES];
+       alwaysConfirm:YES
+       beforeClosing:nil];
 }
 
 - (void)closeTabsOutsideGroup:(id)sender {
+    if ([self isSearchingTabBar]) {
+        // It would close tabs the search hides. The menu item is disabled.
+        return;
+    }
     NSString *groupID = [sender representedObject];
     NSMutableArray<PTYTab *> *others = [NSMutableArray array];
     for (PTYTab *aTab in [self tabs]) {
@@ -10906,10 +12529,14 @@ deferringExpansion:(BOOL)deferExpansion {
             [others addObject:aTab];
         }
     }
-    [self closeTabs:others confirmWith:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.CloseTabsOutsideGroupPrompt", nil, [NSBundle mainBundle], @"Close all tabs outside this group?", @"Confirmation prompt for closing tabs outside a group") skippingPinned:YES alwaysConfirm:YES];
+    [self closeTabs:others confirmWith:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.CloseTabsOutsideGroupPrompt", nil, [NSBundle mainBundle], @"Close all tabs outside this group?", @"Confirmation prompt for closing tabs outside a group") skippingPinned:YES alwaysConfirm:YES beforeClosing:nil];
 }
 
 - (void)closeTabsRightOfGroup:(id)sender {
+    if ([self isSearchingTabBar]) {
+        // It would close tabs the search hides. The menu item is disabled.
+        return;
+    }
     NSArray<PTYTab *> *members = [self tabsInGroup:[sender representedObject]];
     PTYTab *last = members.lastObject;
     if (!last) {
@@ -10923,17 +12550,20 @@ deferringExpansion:(BOOL)deferExpansion {
     NSArray<PTYTab *> *toRight = [tabs subarrayWithRange:NSMakeRange(lastIndex + 1, tabs.count - lastIndex - 1)];
     NSString *question = [self tabBarIsVertical] ? NSLocalizedStringWithDefaultValue(@"PseudoTerminal.CloseTabsBelowGroupPrompt", nil, [NSBundle mainBundle], @"Close all tabs below this group?", @"Confirmation prompt for closing tabs below a group, shown when the tab bar is vertical")
                                                  : NSLocalizedStringWithDefaultValue(@"PseudoTerminal.CloseTabsRightOfGroupPrompt", nil, [NSBundle mainBundle], @"Close all tabs to the right of this group?", @"Confirmation prompt for closing tabs to the right of a group");
-    [self closeTabs:toRight confirmWith:question skippingPinned:YES alwaysConfirm:YES];
+    [self closeTabs:toRight confirmWith:question skippingPinned:YES alwaysConfirm:YES beforeClosing:nil];
 }
 
 // Close a batch of tabs with a single confirmation. `skipPinned` protects
 // pinned tabs when closing things *around* a group or tab (Close Other / to the
 // Right); Close Group passes NO so it can close its own pinned members.
 // `alwaysConfirm` asks even when no tab would ask if closed on its own.
+// `beforeClosing`, if not nil, runs once the user has confirmed, before the
+// first tab closes.
 - (void)closeTabs:(NSArray<PTYTab *> *)tabsToClose
       confirmWith:(NSString *)question
    skippingPinned:(BOOL)skipPinned
-    alwaysConfirm:(BOOL)alwaysConfirm {
+    alwaysConfirm:(BOOL)alwaysConfirm
+    beforeClosing:(void (^)(void))beforeClosing {
     if (_layoutLocked) {
         RLog(@"Layout is locked, refusing to close tabs");
         return;
@@ -10949,6 +12579,9 @@ deferringExpansion:(BOOL)deferExpansion {
     }
     if (![self confirmCloseTabs:closable question:question alwaysConfirm:alwaysConfirm]) {
         return;
+    }
+    if (beforeClosing) {
+        beforeClosing();
     }
     // -closeTab: won't remove a tmux tab from -tabs immediately, so iterate over our own copy.
     for (PTYTab *aTab in closable) {
@@ -10970,12 +12603,16 @@ deferringExpansion:(BOOL)deferExpansion {
 // sync each step.
 - (void)applyTabOrder:(NSArray<PTYTab *> *)target {
     target = [self canonicalTabOrderFor:target];
-    for (NSInteger i = 0; i < (NSInteger)target.count; i++) {
-        const NSInteger cur = [self indexOfTab:target[i]];
-        if (cur != NSNotFound && cur != i) {
-            [_contentView.tabBarControl moveTabAtIndex:cur toIndex:i];
+    // Moving the selected tab reselects it, which shouldn't take focus from
+    // the search field.
+    [self performKeepingSearchFieldFocus:^{
+        for (NSInteger i = 0; i < (NSInteger)target.count; i++) {
+            const NSInteger cur = [self indexOfTab:target[i]];
+            if (cur != NSNotFound && cur != i) {
+                [_contentView.tabBarControl moveTabAtIndex:cur toIndex:i];
+            }
         }
-    }
+    }];
 }
 
 // `proposed` reordered by iTermTabGroupOrdering's canonical permutation:
@@ -11028,6 +12665,12 @@ deferringExpansion:(BOOL)deferExpansion {
 }
 
 - (void)tabsDidReorder {
+    // Nesting is one level deep. Nothing should break that, so a violation here
+    // means some operation has a bug: log it, then repair it before the
+    // contiguity pass orders tabs by the (repaired) hierarchy.
+    if (!_restoringTabsFromArrangement) {
+        [self repairTabGroupNestingDepthAfter:@"a reorder"];
+    }
     // Repair the group-contiguity invariant first so everything below (and the
     // persisted arrangement) sees a valid order regardless of how the reorder
     // happened.
@@ -11096,6 +12739,10 @@ static CGFloat iTermDimmingAmount(PSMTabBarControl *tabView) {
     if ([iTermPreferences dimOnlyText]) {
         return 0;
     }
+    if ([iTermPreferences dimmingIsTransparent]) {
+        // The tab bar follows the current session's alpha instead of changing color.
+        return 0;
+    }
     CGFloat value = [iTermPreferences splitPaneDimmingAmount];
     CGFloat clamped = MAX(MIN(0.9, value), 0);
     return clamped;
@@ -11158,6 +12805,8 @@ static CGFloat iTermDimmingAmount(PSMTabBarControl *tabView) {
         }
     } else if ([option isEqualToString:PSMTabBarControlOptionDimmingAmount]) {
         return @(iTermDimmingAmount(tabView));
+    } else if ([option isEqualToString:PSMTabBarControlOptionDimmingGrayLevel]) {
+        return @([iTermPreferences dimmingGrayLevel]);
     } else if ([option isEqualToString:PSMTabBarControlOptionMinimalStyleTreatLeftInsetAsPartOfFirstTab]) {
         return @([iTermAdvancedSettingsModel minimalTabStyleTreatLeftInsetAsPartOfFirstTab]);
     } else if ([option isEqualToString:PSMTabBarControlOptionMinimumSpaceForLabel]) {
@@ -11229,6 +12878,12 @@ static CGFloat iTermDimmingAmount(PSMTabBarControl *tabView) {
         // Return self as the PUA font provider. PseudoTerminal delegates to the current
         // session's font table, so font table changes are automatically picked up.
         return self;
+    } else if ([option isEqualToString:PSMTabBarControlOptionFoldsSubtitleIntoTitle]) {
+        // A Compact tab bar too short for a subtitle line shows none, as the
+        // Settings window says. The tab's status dot is its icon, which stays
+        // on the title line.
+        const iTermPreferencesTabStyle preferredStyle = [iTermPreferences intForKey:kPreferenceKeyTabStyle];
+        return @(preferredStyle != TAB_STYLE_COMPACT);
     }
     return nil;
 }
@@ -11354,7 +13009,7 @@ static CGFloat iTermDimmingAmount(PSMTabBarControl *tabView) {
                                inSession:(PTYSession *)session
                                  forUser:(BOOL)forUser
                          didSendUserName:(void (^)(void))didSendUserName {
-    RLog(@"openPasswordManagerToAccountName:%@ inSession:%@", name, session);
+    RLog(@"openPasswordManagerToAccountName:%@ inSession:%@", RLogRedact(name, @"[name]"), session);
     if (session && !session.canOpenPasswordManager) {
         RLog(@"Can't open password manager right now");
         return;
@@ -11576,6 +13231,8 @@ static CGFloat iTermDimmingAmount(PSMTabBarControl *tabView) {
         [self closeInstantReplayWindow];
     } else {
         _instantReplayWindowController = [[iTermInstantReplayWindowController alloc] init];
+        _instantReplayWindowController.window.appearance =
+            [NSAppearance it_appearanceForSessionBackgroundColor:self.currentSession.effectiveUnprocessedBackgroundColor];
         NSPoint origin =
             [self originForAccessoryOfSize:_instantReplayWindowController.window.frame.size];
         [_instantReplayWindowController.window setFrameOrigin:origin];
@@ -11820,7 +13477,11 @@ static CGFloat iTermDimmingAmount(PSMTabBarControl *tabView) {
     if (restoreWindowFrame) {
         [self.window setFrame:savedWindowFrame.rectValue display:YES];
     }
-    [[self window] makeFirstResponder:[[theTab activeSession] mainResponder]];
+    if (theTab == self.currentTab) {
+        // Don't take focus from the current tab, and don't make an invisible view the first
+        // responder. See -[PTYTab setActiveSession:updateActivityCounter:].
+        [[self window] makeFirstResponder:[[theTab activeSession] mainResponder]];
+    }
 }
 
 - (void)windowSetFrameTopLeftPoint:(NSPoint)point
@@ -12073,12 +13734,18 @@ static CGFloat iTermDimmingAmount(PSMTabBarControl *tabView) {
 }
 
 - (BOOL)autoCommandHistoryEnabledForSession:(PTYSession *)session {
-    return ([session.guid isEqualToString:self.autoCommandHistorySessionGuid] ||
+    // The GUID is nil while no session shows the auto command history.
+    // -isEqualToString: is declared nonnull and returns NO for nil.
+    NSString *autoCommandHistorySessionGuid = self.autoCommandHistorySessionGuid;
+    return ((autoCommandHistorySessionGuid && [session.guid isEqualToString:autoCommandHistorySessionGuid]) ||
             [iTermPreferences boolForKey:kPreferenceAutoCommandHistory]);
 }
 
 - (void)hideAutoCommandHistoryForSession:(PTYSession *)session {
-    if ([session.guid isEqualToString:self.autoCommandHistorySessionGuid]) {
+    // The GUID is nil while no session shows the auto command history.
+    // -isEqualToString: is declared nonnull and returns NO for nil.
+    NSString *autoCommandHistorySessionGuid = self.autoCommandHistorySessionGuid;
+    if (autoCommandHistorySessionGuid && [session.guid isEqualToString:autoCommandHistorySessionGuid]) {
         [self hideAutoCommandHistory];
         RLog(@"ACH Cancel delayed perform of show ACH window");
         [NSObject cancelPreviousPerformRequestsWithTarget:self
@@ -12088,7 +13755,10 @@ static CGFloat iTermDimmingAmount(PSMTabBarControl *tabView) {
 }
 
 - (BOOL)wantsCommandHistoryUpdatesFromSession:(PTYSession *)session {
-    if ([session.guid isEqualToString:self.autoCommandHistorySessionGuid]) {
+    // The GUID is nil while no session shows the auto command history.
+    // -isEqualToString: is declared nonnull and returns NO for nil.
+    NSString *autoCommandHistorySessionGuid = self.autoCommandHistorySessionGuid;
+    if (autoCommandHistorySessionGuid && [session.guid isEqualToString:autoCommandHistorySessionGuid]) {
         return YES;
     }
     if (_autocompleteCandidateListItem && session == self.currentSession) {
@@ -12104,7 +13774,10 @@ static CGFloat iTermDimmingAmount(PSMTabBarControl *tabView) {
                               popIfNeeded:(BOOL)popIfNeeded {
     // prefix is the partial command line the user is typing; keep it out of the ring.
     RLog(@"ACH prefix=%@ session=%@ popIfNeeded=%@", RLogRedact(prefix, @(prefix.length)), session, @(popIfNeeded));
-    if ([session.guid isEqualToString:self.autoCommandHistorySessionGuid]) {
+    // The GUID is nil while no session shows the auto command history.
+    // -isEqualToString: is declared nonnull and returns NO for nil.
+    NSString *autoCommandHistorySessionGuid = self.autoCommandHistorySessionGuid;
+    if (autoCommandHistorySessionGuid && [session.guid isEqualToString:autoCommandHistorySessionGuid]) {
         if (!commandHistoryPopup) {
             commandHistoryPopup = [[CommandHistoryPopupWindowController alloc] initForAutoComplete:YES];
         }
@@ -12635,7 +14308,7 @@ static CGFloat iTermDimmingAmount(PSMTabBarControl *tabView) {
     // profileIsWellFormed: accepts nil. -[iTermSessionFactory newSessionWithProfile:parent:]
     // asserts it is nonnil.
     if (!theBookmark || ![iTermSessionLauncher profileIsWellFormed:theBookmark]) {
-        RLog(@"Refusing to split with profile %@", theBookmark[KEY_NAME]);
+        RLog(@"Refusing to split with profile %@", RLogRedact(theBookmark[KEY_NAME], @"[name]"));
         if (ready) {
             ready(nil, NO);
         }
@@ -12649,7 +14322,7 @@ static CGFloat iTermDimmingAmount(PSMTabBarControl *tabView) {
     if (currentSession) {
         [currentSession asyncInitialDirectoryForNewSessionBasedOnCurrentDirectoryWithSSHIdentity:theBookmark.sshIdentity
                                                                                        completion:^(NSString *oldCWD) {
-            RLog(@"Get local pwd so I can split: %@", oldCWD);
+            RLog(@"Get local pwd so I can split: %@", RLogRedact(oldCWD, @"[path]"));
             PTYSession *session = [self splitVertically:isVertical
                                                  before:before
                                                 profile:theBookmark
@@ -13147,7 +14820,7 @@ static CGFloat iTermDimmingAmount(PSMTabBarControl *tabView) {
 
     [[NSNotificationCenter defaultCenter] postNotificationName:iTermSnippetsTagsDidChange object:nil];
     [[NSNotificationCenter defaultCenter] postNotificationName:kCurrentSessionDidChange object:nil];
-    if ([[PreferencePanel sessionsInstance] isWindowLoaded] && ![iTermAdvancedSettingsModel pinEditSession]) {
+    if (iTermSettingsRouter.editSessionIsLoaded && ![iTermAdvancedSettingsModel pinEditSession]) {
         [self editSession:self.currentSession makeKey:NO];
     }
     if ([iTermAdvancedSettingsModel clearBellIconAggressively]) {
@@ -13339,7 +15012,7 @@ typedef struct {
         // This can happen when scrollers are changing while no monitors are
         // attached (e.g., plug in mouse+keyboard and external display into
         // clamshell simultaneously)
-        XLog(@"* max frame size was not positive; aborting fitWindowToTabSize");
+        RLog(@"* max frame size was not positive; aborting fitWindowToTabSize");
         return result;
     }
     if (winSize.width > maxFrameSize.width ||
@@ -13714,15 +15387,12 @@ typedef struct {
 
 - (void)addTabAtAutomaticallyDeterminedLocation:(PTYTab *)tab
                                openInBackground:(BOOL)openInBackground {
-    if ([iTermPreferences boolForKey:kPreferenceKeyNewTabsOpenAtEndOfTabBar] || ![self currentTab]) {
-        [self insertTab:tab atIndex:self.numberOfTabs openInBackground:openInBackground];
-    } else {
-        [self insertTab:tab
-                atIndex:[self indexOfTab:self.currentTab] + 1
-       openInBackground:openInBackground];
-        if (tab.isTmuxTab) {
-            [self tabsDidReorder];
-        }
+    const BOOL atEnd = self.newTabsOpenAtEnd;
+    [self insertTab:tab
+            atIndex:self.indexForNewTabAtAutomaticallyDeterminedLocation
+   openInBackground:openInBackground];
+    if (!atEnd && tab.isTmuxTab) {
+        [self tabsDidReorder];
     }
 }
 
@@ -13795,6 +15465,12 @@ typedef struct {
 }
 
 - (IBAction)moveTabLeft:(id)sender {
+    if (_layoutLocked) {
+        // A key binding can get here with the menu item disabled. Nothing
+        // moves, so the search stays.
+        return;
+    }
+    [self endTabBarSearchIfCurrentTabIsHidden];
     [self moveCurrentTabByOffset:-1];
 }
 
@@ -13821,6 +15497,14 @@ typedef struct {
     }
     const NSInteger sel = [_contentView.tabView indexOfTabViewItem:[_contentView.tabView selectedTabViewItem]];
     if (sel < 0 || sel >= (NSInteger)tabs.count) {
+        return;
+    }
+    if ([self tabBarIsSorted]) {
+        [self moveTab:tabs[sel] inSortedTabBarByOffset:offset];
+        return;
+    }
+    if ([self tabNavigationFollowsSearch]) {
+        [self moveTab:tabs[sel] amongVisibleTabsByOffset:offset];
         return;
     }
 
@@ -13873,6 +15557,72 @@ typedef struct {
     [self tabsDidReorder];
 }
 
+// While a search hides tabs, a move goes by what the bar shows, one step at a
+// time: past the next shown group (or sub-group) as a whole, or trading places
+// with the nearest shown tab in the same group, wrapping around at the ends. It
+// never joins or leaves a group (see +[iTermTabBarSearch
+// moveOrderWithGroupKeys:...]).
+// In a sorted bar, a tab trades places with the nearest shown tab in its
+// section (or with the same status), wrapping around at the ends, so the bar
+// shows it move one step (see +[iTermTabBarOrder moveOrderWithResult:...]).
+- (void)moveTab:(PTYTab *)tab inSortedTabBarByOffset:(NSInteger)offset {
+    NSArray<PTYTab *> *tabs = self.tabs;
+    const NSInteger index = [tabs indexOfObject:tab];
+    if (index == NSNotFound) {
+        return;
+    }
+    iTermTabBarSearchResult *search = [self tabBarSearchResultForTabs:tabs];
+    NSArray<NSNumber *> *visible = [search.hidden mapWithBlock:^id(NSNumber *hidden) {
+        return @(!hidden.boolValue);
+    }];
+    NSArray<NSNumber *> *order = [iTermTabBarOrder moveOrderWithResult:[self tabBarOrderResultForTabs:tabs store:NO]
+                                                                visible:visible
+                                                          selectedIndex:index
+                                                                 offset:offset];
+    DLog(@"Move %@ by %@ in a sorted tab bar: new order %@", tab, @(offset), order);
+    if (!order) {
+        NSBeep();
+        return;
+    }
+    NSArray<PTYTab *> *target = [order mapWithBlock:^id(NSNumber *i) {
+        return tabs[i.integerValue];
+    }];
+    [self applyTabOrder:target];
+    [self setNeedsUpdateTabObjectCounts:YES];
+    [self tabsDidReorder];
+}
+
+- (void)moveTab:(PTYTab *)tab amongVisibleTabsByOffset:(NSInteger)offset {
+    NSArray<PTYTab *> *tabs = self.tabs;
+    const NSInteger index = [tabs indexOfObject:tab];
+    if (index == NSNotFound) {
+        return;
+    }
+    iTermTabBarSearchResult *result = [self tabBarSearchResultForTabs:tabs];
+    NSMutableArray<NSNumber *> *pinned = [NSMutableArray array];
+    NSMutableArray<NSNumber *> *visible = [NSMutableArray array];
+    for (NSInteger i = 0; i < (NSInteger)tabs.count; i++) {
+        [pinned addObject:@(tabs[i].isPinned)];
+        [visible addObject:@(![result.hidden[i] boolValue])];
+    }
+    NSArray<NSNumber *> *order = [iTermTabBarSearch moveOrderWithGroupKeys:[result groupKeysWithPinned:pinned]
+                                                                    visible:visible
+                                                              selectedIndex:index
+                                                                     offset:offset];
+    DLog(@"Move %@ by %@ among visible tabs: new order %@", tab, @(offset), order);
+    if (!order) {
+        // Nowhere to go without leaving its group or crossing pinned tabs.
+        NSBeep();
+        return;
+    }
+    NSArray<PTYTab *> *target = [order mapWithBlock:^id(NSNumber *i) {
+        return tabs[i.integerValue];
+    }];
+    [self applyTabOrder:target];
+    [self setNeedsUpdateTabObjectCounts:YES];
+    [self tabsDidReorder];
+}
+
 - (void)moveTabAtIndex:(NSInteger)selectedIndex toIndex:(NSInteger)destinationIndex {
     if (_layoutLocked) {
         RLog(@"Layout is locked, refusing to move tab");
@@ -13920,12 +15670,22 @@ typedef struct {
     }
 
     DLog(@"Move tab from %@ to %@ of %@", @(selectedIndex), @(destinationIndex), @(tabs.count));
-    [_contentView.tabBarControl moveTabAtIndex:selectedIndex toIndex:destinationIndex];
+    // Moving the selected tab reselects it, which shouldn't take focus from
+    // the search field.
+    [self performKeepingSearchFieldFocus:^{
+        [_contentView.tabBarControl moveTabAtIndex:selectedIndex toIndex:destinationIndex];
+    }];
     [self setNeedsUpdateTabObjectCounts:YES];
     [self tabsDidReorder];
 }
 
 - (IBAction)moveTabRight:(id)sender {
+    if (_layoutLocked) {
+        // A key binding can get here with the menu item disabled. Nothing
+        // moves, so the search stays.
+        return;
+    }
+    [self endTabBarSearchIfCurrentTabIsHidden];
     [self moveCurrentTabByOffset:1];
 }
 
@@ -14273,12 +16033,12 @@ static BOOL iTermApproximatelyEqualRects(NSRect lhs, NSRect rhs, double epsilon)
     // called an objectCount. When the "compact tab" pref is toggled, this makes
     // formerly countless tabs show their counts.
     BOOL needResize = NO;
+    [self assignTabObjectCounts];
     for (int i = 0; i < [_contentView.tabView numberOfTabViewItems]; ++i) {
         PTYTab *aTab = [[_contentView.tabView tabViewItemAtIndex:i] identifier];
         if ([aTab updatePaneTitles]) {
             needResize = YES;
         }
-        [aTab setObjectCount:i+1];
 
         // Update activity indicator.
         [aTab setIsProcessing:[aTab realIsProcessing]];
@@ -14319,6 +16079,10 @@ static BOOL iTermApproximatelyEqualRects(NSRect lhs, NSRect rhs, double epsilon)
     }
 }
 
+- (BOOL)rootTerminalViewShowsRichTabContent {
+    return _tabContentConfiguration.enabled;
+}
+
 - (BOOL)rootTerminalViewWindowNumberLabelShouldBeVisible {
     iTermWindowType effectiveWindowType = self.windowType;
     if (exitingLionFullscreen_) {
@@ -14354,7 +16118,15 @@ static BOOL iTermApproximatelyEqualRects(NSRect lhs, NSRect rhs, double epsilon)
 }
 
 - (NSColor *)windowDecorationColor {
-    const BOOL fakeWindowTitleBar = ([self.tabView indexOfTabViewItem:self.tabView.selectedTabViewItem] == 0 &&
+    // There is no selected item while the window is initialized, before it
+    // has a tab. -indexOfTabViewItem: is declared nonnull, and with nil it
+    // returns NSNotFound, so nil counts as not the first tab. A nil tab view
+    // would give 0, which is kept.
+    NSTabViewItem *selectedItem = self.tabView.selectedTabViewItem;
+    const BOOL firstTabSelected = (selectedItem ?
+                                   [self.tabView indexOfTabViewItem:selectedItem] == 0 :
+                                   self.tabView == nil);
+    const BOOL fakeWindowTitleBar = (firstTabSelected &&
                             !self.tabBarAlwaysVisible);
     if (self.currentSession.tabColor &&
         fakeWindowTitleBar &&
@@ -14415,6 +16187,43 @@ static BOOL iTermApproximatelyEqualRects(NSRect lhs, NSRect rhs, double epsilon)
 }
 
 - (CGFloat)_desiredTabBarHeight {
+    // Rich tab content needs room for every line in its layout. This is a
+    // minimum: the bar never gets shorter than it would be without it. For a
+    // vertical bar the value is the height of each tab.
+    const CGFloat classic = [self classicTabBarHeight];
+    // Deliberately the same whether or not the tab bar is visible. The window
+    // is fitted to the bar's height before a newly visible bar is laid out, so
+    // a height that changed with visibility would leave the session a row
+    // short, and the bar revealed on hover in full screen would be too short.
+    // A compact window that draws its title in place of a hidden tab bar uses
+    // -rootTerminalViewHeightOfWindowTitleInPlaceOfTabBar: for that instead.
+    if (!_tabContentConfiguration.enabled) {
+        return classic;
+    }
+    const CGFloat cellHeight = [_tabContentConfiguration minimumTabHeightForStyle:_contentView.tabBarControl.style];
+    return MAX(classic, cellHeight + [self tabBarVerticalInsetsForRichContent]);
+}
+
+// minimumTabHeight is a cell height. A horizontal bar's cells are the bar less
+// its top and bottom insets (see -genericCellRectWithOverflow:). Avoids
+// -tabBarInsets in compact windows, where the vertical insets are always 0 and
+// computing the rest measures and caches the window name's width out of order,
+// and before the window loads, when the value is provisional anyway.
+- (CGFloat)tabBarVerticalInsetsForRichContent {
+    const PSMTabPosition position = [iTermPreferences intForKey:kPreferenceKeyTabPosition];
+    if (position != PSMTab_TopTab && position != PSMTab_BottomTab) {
+        return 0;
+    }
+    if (iTermWindowTypeIsCompact(self.windowType) ||
+        iTermWindowTypeIsCompact(self.savedWindowType) ||
+        !self.isWindowLoaded) {
+        return 0;
+    }
+    const NSEdgeInsets insets = [self tabBarInsets];
+    return insets.top + insets.bottom;
+}
+
+- (CGFloat)classicTabBarHeight {
     if ([self shouldHaveTallTabBar]) {
         return [iTermAdvancedSettingsModel compactMinimalTabBarHeight];
     }
@@ -14449,6 +16258,12 @@ static BOOL iTermApproximatelyEqualRects(NSRect lhs, NSRect rhs, double epsilon)
 
 - (CGFloat)rootTerminalViewHeightOfTabBar:(iTermRootTerminalView *)sender {
     return [self desiredTabBarHeight];
+}
+
+// Rich tab content makes the tab bar taller, but a window title has no use for
+// the extra room, so it gets the height the tab bar would have without it.
+- (CGFloat)rootTerminalViewHeightOfWindowTitleInPlaceOfTabBar:(iTermRootTerminalView *)sender {
+    return [self classicTabBarHeight];
 }
 
 - (CGFloat)rootTerminalViewStoplightButtonsOffset:(iTermRootTerminalView *)sender {
@@ -14683,6 +16498,10 @@ static BOOL iTermApproximatelyEqualRects(NSRect lhs, NSRect rhs, double epsilon)
     }
 }
 
+- (BOOL)rootTerminalViewIsZooming {
+    return zooming_;
+}
+
 - (void)rootTerminalViewDidLayoutSubviews {
     for (PTYSession *session in self.allSessions) {
         [session.view updateActivePaneBorder];
@@ -14703,7 +16522,7 @@ static BOOL iTermApproximatelyEqualRects(NSRect lhs, NSRect rhs, double epsilon)
 
 - (NSString *)rootTerminalViewWindowSizeViewDetailString {
     if (_sizeLocked && [self windowTypeSupportsSizeLock]) {
-        return @"Window size locked";
+        return NSLocalizedStringWithDefaultValue(@"PseudoTerminal.WindowSizeLocked", nil, [NSBundle mainBundle], @"Window size locked", @"Shown with the window’s dimensions while resizing when its size is locked");
     }
     switch (self.windowType) {
         case WINDOW_TYPE_NORMAL:
@@ -14728,7 +16547,7 @@ static BOOL iTermApproximatelyEqualRects(NSRect lhs, NSRect rhs, double epsilon)
 
         case WINDOW_TYPE_MAXIMIZED:
         case WINDOW_TYPE_COMPACT_MAXIMIZED:
-            return @"Fixed-size window";
+            return NSLocalizedStringWithDefaultValue(@"PseudoTerminal.FixedSizeWindow", nil, [NSBundle mainBundle], @"Fixed-size window", @"Shown with the window’s dimensions when the window is of a kind that cannot be resized");
     }
     return nil;
 }
@@ -14945,7 +16764,7 @@ static BOOL iTermApproximatelyEqualRects(NSRect lhs, NSRect rhs, double epsilon)
                 break;
         }
     } else if ([self rootTerminalViewShouldDrawWindowTitleInPlaceOfTabBar]) {
-        decorationSize.height += [self rootTerminalViewHeightOfTabBar:_contentView];
+        decorationSize.height += [self rootTerminalViewHeightOfWindowTitleInPlaceOfTabBar:_contentView];
     }
 
     if (self.divisionViewShouldBeVisible) {
@@ -14971,9 +16790,6 @@ static BOOL iTermApproximatelyEqualRects(NSRect lhs, NSRect rhs, double epsilon)
     [[NSNotificationCenter defaultCenter] postNotificationName:@"iTermFlagsChanged"
                                                         object:theEvent
                                                       userInfo:nil];
-
-
-    [_contentView.tabView cycleFlagsChanged:[theEvent it_modifierFlags]];
 
     NSUInteger modifierFlags = [theEvent it_modifierFlags];
     if (!(modifierFlags & NSEventModifierFlagCommand) &&
@@ -15134,6 +16950,10 @@ static BOOL iTermApproximatelyEqualRects(NSRect lhs, NSRect rhs, double epsilon)
     }
 }
 
+- (BOOL)sizeLocked {
+    return _sizeLocked;
+}
+
 - (BOOL)layoutLocked {
     return _layoutLocked;
 }
@@ -15147,6 +16967,10 @@ static BOOL iTermApproximatelyEqualRects(NSRect lhs, NSRect rhs, double epsilon)
 }
 
 #pragma mark - Location Lock
+
+- (BOOL)locationLocked {
+    return _locationLockController.isLocked;
+}
 
 - (IBAction)toggleLocationLocked:(id)sender {
     [_locationLockController toggle];
@@ -15311,6 +17135,16 @@ static BOOL iTermApproximatelyEqualRects(NSRect lhs, NSRect rhs, double epsilon)
         }
         if (selectNewTab) {
             [_contentView.tabView selectTabViewItemAtIndex:safeIndex];
+        }
+        // A new tab might not match a search, and whether it does isn't known
+        // until its title comes, so end the search; otherwise it could be
+        // selected but invisible, or arrive unseen in the background. If it's
+        // selected, this comes after, so the group of the tab it replaces
+        // isn't expanded. A background tab, which may open with no action by
+        // the user (tmux, a trigger, a script), doesn't wipe out a query the
+        // user is typing; it shows if it matches.
+        if (selectNewTab || ![self tabBarSearchFieldHasFocus]) {
+            [self endTabBarSearchForArrivingTab];
         }
         if (self.windowInitialized && !_restoringWindow) {
             if (self.tabs.count == 1) {
@@ -15591,12 +17425,55 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
 
 
 // Returns true if the given menu item is selectable.
+// Actions on groups or many tabs that a search would make act on tabs it
+// hides, or on groups it shows differently from how they are.
+- (NSSet<NSString *> *)tabActionsDisabledDuringSearch {
+    static NSSet<NSString *> *actions;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        actions = [[NSSet alloc] initWithArray:@[ @"collapseTabGroupFromMenu:",
+                                                  @"expandTabGroupFromMenu:",
+                                                  @"closeTabGroup:",
+                                                  @"closeTabsOutsideGroup:",
+                                                  @"closeTabsRightOfGroup:",
+                                                  @"closeOtherTabs:",
+                                                  @"closeTabsToTheRight:",
+                                                  @"moveTabGroupToNewWindow:",
+                                                  @"duplicateTabGroup:",
+                                                  @"saveTabGroupAsWindowArrangement:",
+                                                  @"ungroupTabGroup:",
+                                                  @"moveTabGroupIntoGroupFromMenu:",
+                                                  @"moveTabGroupOutOfParentFromMenu:",
+                                                  // Pins a tab's whole group, hidden members
+                                                  // included, and a pinned tab is searched by
+                                                  // its label alone, so it could vanish.
+                                                  @"togglePinTab:",
+                                                  @"toggleSelectedTabsPinned:",
+                                                  @"closeTabsOutsideSelection:" ]];
+    });
+    return actions;
+}
+
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action && [[self tabActionsDisabledDuringSearch] containsObject:NSStringFromSelector(item.action)] &&
+        [self isSearchingTabBar]) {
+        return NO;
+    }
+    if ([self tabBarIsSorted] &&
+        (item.action == @selector(closeTabsToTheRight:) ||
+         item.action == @selector(togglePinTab:) ||
+         item.action == @selector(toggleSelectedTabsPinned:))) {
+        // The tabs after it in the window aren't the ones below it in a
+        // sorted bar. Pinning acts on the tab's whole group, which a sorted
+        // bar doesn't show.
+        return NO;
+    }
     if (_layoutLocked) {
         const SEL action = [item action];
         if (action == @selector(closeCurrentTab:) ||
             action == @selector(closeCurrentSession:) ||
             action == @selector(closeTabContextualMenuAction:) ||
+            action == @selector(closeSelectedTabs:) ||
             action == @selector(splitVertically:) ||
             action == @selector(splitHorizontally:) ||
             action == @selector(openSplitHorizontallySheet:) ||
@@ -15608,8 +17485,10 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
             action == @selector(moveSessionToWindow:) ||
             action == @selector(moveSessionToTab:) ||
             action == @selector(duplicateTab:) ||
+            action == @selector(duplicateSelectedTabs:) ||
             action == @selector(newTabToTheRight:) ||
             action == @selector(closeOtherTabs:) ||
+            action == @selector(closeTabsOutsideSelection:) ||
             action == @selector(closeTabsToTheRight:) ||
             action == @selector(newFloatingPaneWithCurrentProfile:) ||
             action == @selector(dockFloatingPane:)) {
@@ -15677,7 +17556,9 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
         return _contentView.shouldShowToolbelt;
     } else if ([item action] == @selector(toggleToolbeltVisibility:)) {
         [item setState:_contentView.shouldShowToolbelt ? NSControlStateValueOn : NSControlStateValueOff];
-        return [[iTermToolbeltView availableConfiguredToolsForProfileType:self.currentSession.profile.profileType] count] > 0;
+        // A visible toolbelt can always be hidden, even if it has no tools to show.
+        return (_contentView.shouldShowToolbelt ||
+                [[iTermToolbeltView availableConfiguredToolsForProfileType:self.currentSession.profile.profileType] count] > 0);
     } else if ([item action] == @selector(toggleNotifyOnStatusChange:)) {
         const BOOL armed = [[iTermNotifyOnStatusChangeController instance] isWindowArmedForGuid:self.terminalGuid];
         [item setState:armed ? NSControlStateValueOn : NSControlStateValueOff];
@@ -15776,7 +17657,11 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
     } else if ([item action] == @selector(toggleShowInlineChat:)) {
         PTYSession *session = [self currentSession];
         const BOOL hasInlineChat = (session != nil && session.inlineChatID != nil);
-        [item setState:(hasInlineChat && session.inlineChatVisible) ? NSControlStateValueOn : NSControlStateValueOff];
+        [item setState:session.inlineChatEffectivelyVisible ? NSControlStateValueOn : NSControlStateValueOff];
+        if (![iTermAdvancedSettingsModel generativeAIAllowed]) {
+            // iTermAIMenuItemVisibilityController hides this item.
+            return NO;
+        }
         // Enable when a chat is already bound (just toggle visibility) or
         // when AI is configured (the action will pick a recent chat for
         // this session or create one).
@@ -15993,6 +17878,8 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
         return !self.currentSession.isBrowserSession;
     } else if (item.action == @selector(moveTabToNewWindow:)) {
         return [_contentView.tabView numberOfTabViewItems] > 1;
+    } else if (item.action == @selector(moveSelectedTabsToNewWindow:)) {
+        return [self validateMoveSelectedTabsToNewWindowMenuItem:item];
     } else if (item.action == @selector(exitWorkgroup:)) {
         return self.currentSession.workgroupInstance != nil;
     }
@@ -16001,6 +17888,10 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
 }
 
 - (IBAction)mergeAllWindows:(id)sender {
+    // Tabs arrive, which ends a search. End it first: each arriving tab is
+    // selected before its group is resolved, and that needs to see the real
+    // groups, not the ones the search shows.
+    [self endTabBarSearchForArrivingTab];
     for (PseudoTerminal *term in [[[[iTermController sharedInstance] terminals] copy] autorelease]) {
         if (term == self) {
             continue;
@@ -16373,17 +18264,27 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
 }
 
 - (void)closeOtherTabs:(id)sender {
+    if ([self isSearchingTabBar]) {
+        // It would close tabs the search hides. The menu item is disabled.
+        return;
+    }
     NSTabViewItem *aTabViewItem = [sender representedObject];
     PTYTab *tabToKeep = [aTabViewItem identifier];
     NSMutableArray<PTYTab *> *tabsToRemove = [[[self tabs] mutableCopy] autorelease];
     [tabsToRemove removeObject:tabToKeep];
     [self closeTabs:tabsToRemove
-        confirmWith:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.CloseOtherTabsPrompt", nil, [NSBundle mainBundle], @"Close all other tabs?", @"Confirmation prompt for closing every tab except the one that was clicked")
+        confirmWith:NSLocalizedStringWithDefaultValue(@"PseudoTerminal.CloseOtherTabsPrompt", nil, [NSBundle mainBundle], @"Close all other tabs?", @"Confirmation prompt for closing every tab except the one that was clicked, or except the selected tabs when several are selected")
      skippingPinned:YES
-      alwaysConfirm:NO];
+      alwaysConfirm:NO
+      beforeClosing:nil];
 }
 
 - (void)closeTabsToTheRight:(id)sender {
+    if ([self isSearchingTabBar] || [self tabBarIsSorted]) {
+        // It would close tabs the search hides, or in a sorted bar, tabs
+        // that aren't below it. The menu item is disabled.
+        return;
+    }
     NSTabViewItem *aTabViewItem = [sender representedObject];
     PTYTab *tabToKeep = [aTabViewItem identifier];
     NSArray<PTYTab *> *tabs = [self tabs];
@@ -16394,7 +18295,7 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
     NSArray<PTYTab *> *tabsToRemove = [tabs subarrayWithRange:NSMakeRange(index + 1, tabs.count - index - 1)];
     NSString *question = [self tabBarIsVertical] ? NSLocalizedStringWithDefaultValue(@"PseudoTerminal.CloseTabsBelowPrompt", nil, [NSBundle mainBundle], @"Close all tabs below this one?", @"Confirmation prompt for closing tabs below the one that was clicked, shown when the tab bar is vertical")
                                                  : NSLocalizedStringWithDefaultValue(@"PseudoTerminal.CloseTabsToTheRightPrompt", nil, [NSBundle mainBundle], @"Close all tabs to the right of this one?", @"Confirmation prompt for closing tabs to the right of the one that was clicked");
-    [self closeTabs:tabsToRemove confirmWith:question skippingPinned:YES alwaysConfirm:NO];
+    [self closeTabs:tabsToRemove confirmWith:question skippingPinned:YES alwaysConfirm:NO beforeClosing:nil];
 }
 
 - (IBAction)exitWorkgroup:(id)sender {
@@ -16416,9 +18317,9 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
     return [self it_moveTabToNewWindow:aTab ungroup:YES];
 }
 
-// `ungroup:NO` is for -tearOffTabGroup:members:atScreenPoint: only, which moves the
-// FIRST member this way and needs the id preserved so the rest of the group
-// can follow it into the new window.
+// `ungroup:NO` keeps the tab's group, for moves that take the whole group along:
+// -tearOffTabGroup:members:atScreenPoint: and -moveTabsToNewWindow: move the
+// FIRST tab this way so the rest of its group can follow it into the new window.
 - (PseudoTerminal *)it_moveTabToNewWindow:(PTYTab *)aTab ungroup:(BOOL)ungroup {
     if (_layoutLocked) {
         RLog(@"Layout is locked, refusing to move tab to a new window");
@@ -16433,7 +18334,7 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
     ITAssertWithMessage([self.tabs containsObject:aTab], @"Called on wrong window");
     if (ungroup && aTab.tabGroupID != nil) {
         RLog(@"tabGroup: clearing group %@ from tab %@ moved to a new window",
-             aTab.tabGroupID, [aTab.tabViewItem label]);
+             aTab.tabGroupID, RLogRedact([aTab.tabViewItem label], @"[title]"));
         aTab.tabGroupID = nil;
         [self reconcileTabGroupDefinitionForTab:aTab];
     }
@@ -16465,19 +18366,28 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
 
 // Change the tab color to the selected menu color
 - (IBAction)changeTabColorToMenuAction:(id)sender {
-    // If we got here because you right clicked on a tab, use the represented object.
-    NSTabViewItem *aTabViewItem = [sender representedObject];
-    PTYTab *aTab = [aTabViewItem identifier];
-
-    if (!aTab) {
-        // Must have selected it from the view menu.
-        aTab = [self currentTab];
+    // If we got here because you right clicked on a tab, use the represented
+    // object: that tab, or the selected tabs if it was one of several.
+    id representedObject = [sender representedObject];
+    NSArray<PTYTab *> *tabs;
+    if ([representedObject isKindOfClass:[NSArray class]]) {
+        tabs = [self tabsForTabViewItems:representedObject];
+    } else {
+        PTYTab *aTab = [representedObject identifier];
+        if (!aTab) {
+            // Must have selected it from the view menu.
+            [self endTabBarSearchIfCurrentTabIsHidden];
+            aTab = [self currentTab];
+        }
+        tabs = aTab ? @[ aTab ] : @[];
     }
 
     ColorsMenuItemView *menuItem = (ColorsMenuItemView *)[sender view];
     NSColor *color = menuItem.color;
-    for (PTYSession *aSession in [aTab sessions]) {
-        [aSession setTabColor:color];
+    for (PTYTab *aTab in tabs) {
+        for (PTYSession *aSession in [aTab sessions]) {
+            [aSession setTabColor:color];
+        }
     }
     if (color) {
         [[iTermRecentTabColors shared] addColor:color];
@@ -16510,9 +18420,9 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
                 [session profileNameDidChangeTo:profile[KEY_NAME]];
             }
             if ([session isDivorced] &&
-                [[[PreferencePanel sessionsInstance] currentProfileGuid] isEqualToString:guid] &&
-                [[PreferencePanel sessionsInstance] isWindowLoaded]) {
-                [[PreferencePanel sessionsInstance] underlyingProfileDidChange];
+                [iTermSettingsRouter.editSessionProfileGuid isEqualToString:guid] &&
+                iTermSettingsRouter.editSessionIsLoaded) {
+                [iTermSettingsRouter editSessionProfileDidChange];
             }
         }
         [session updateStatusBarStyle];
@@ -16536,6 +18446,7 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
                  @([_windowPositioner getAnchoredScreenNumber]), @(_windowPositioner.isAnchoredToScreen), self);
         }
     }
+    [self reloadTabContentConfiguration];
     [self updateTouchBarIfNeeded:NO];
     [[_contentView.toolbelt snippetsView] currentSessionDidChange];
     [[NSNotificationCenter defaultCenter] postNotificationName:iTermSnippetsTagsDidChange object:nil];
@@ -16611,6 +18522,15 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
 
 - (BOOL)iTermTabBarCanDragWindow {
     return iTermWindowTypeIsCompact(self.windowType);
+}
+
+// PSMTabBarControlDelegate
+- (BOOL)tabViewShowsRichTabContent:(NSTabView *)tabView {
+    return _tabContentConfiguration.enabled;
+}
+
+- (CGFloat)iTermTabBarMinimumRichContentTabHeightForStyle:(id<PSMTabStyle>)style {
+    return [_tabContentConfiguration minimumTabHeightForStyle:style];
 }
 
 - (BOOL)iTermTabBarShouldHideBacking {
@@ -16712,8 +18632,8 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
         profile = [profile dictionaryBySettingObject:url.absoluteString
                                               forKey:KEY_INITIAL_URL];
 
-        PTYSession *aSession = [term.sessionFactory newSessionWithProfile:profile
-                                                                   parent:nil];
+        PTYSession *aSession = [[term.sessionFactory newSessionWithProfile:profile
+                                                                    parent:nil] autorelease];
         [term addSession:aSession inTabAtIndex:tabIndex];
         iTermSessionAttachOrLaunchRequest *launchRequest =
         [iTermSessionAttachOrLaunchRequest launchRequestWithSession:aSession
@@ -16781,7 +18701,7 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
     __weak __typeof(self) weakSelf = self;
     [currentSession asyncInitialDirectoryForNewSessionBasedOnCurrentDirectoryWithSSHIdentity:profile.sshIdentity
                                                                                    completion:^(NSString *pwd) {
-        RLog(@"Got local pwd so I can create a tab: %@", pwd);
+        RLog(@"Got local pwd so I can create a tab: %@", RLogRedact(pwd, @"[path]"));
         PseudoTerminal *strongSelf = [[weakSelf retain] autorelease];
         if (!strongSelf) {
             return;
@@ -17095,6 +19015,7 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
         tab = [self insertSession:session atIndex:tabIndex ? tabIndex.unsignedIntegerValue : [self indexForNewTab]];
         if (!tab.tmuxTab &&
             [iTermProfilePreferences boolForKey:KEY_USE_CUSTOM_TAB_TITLE inProfile:session.profile]) {
+            RLog(@"%@: applying profile custom tab title to new tab", tab);
             [tab setTitleOverride:[iTermProfilePreferences stringForKey:KEY_CUSTOM_TAB_TITLE
                                                                inProfile:session.profile]];
         }
@@ -17116,16 +19037,16 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
         _directoriesPopupWindowController.delegate = nil;
     }
     [[NSNotificationCenter defaultCenter] postNotificationName:kCurrentSessionDidChange object:nil];
-    if ([[PreferencePanel sessionsInstance] isWindowLoaded]) {
+    if (iTermSettingsRouter.editSessionIsLoaded) {
         if ([iTermAdvancedSettingsModel pinEditSession] &&
-            ![NSObject object:session.profile[KEY_GUID] isEqualToObject:[[PreferencePanel sessionsInstance] currentProfileGuid]]) {
+            ![NSObject object:session.profile[KEY_GUID] isEqualToObject:iTermSettingsRouter.editSessionProfileGuid]) {
             // Some other session closed while pinned
             return;
         }
         if (self.currentSession) {
             [self editSession:self.currentSession makeKey:NO];
         } else {
-            [[[PreferencePanel sessionsInstance] window] close];
+            [iTermSettingsRouter closeEditSession];
         }
     }
 }
@@ -17279,8 +19200,116 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
     [_contentView.tabBarControl setIsProcessing:isProcessing forTabWithIdentifier:tab];
 }
 
+#pragma mark - Rich tab content
+
+// The values a tab content configuration is made from, and the GUID of the
+// profile to follow. That's under its own key, not KEY_GUID, because a
+// restored window's KEY_GUID decides where the window positioner puts it.
++ (NSDictionary *)tabContentProfileFromProfile:(Profile *)profile {
+    NSMutableDictionary *result = [[[profile dictionaryKeepingOnlyKeys:iTermTabContentConfiguration.profileKeys] mutableCopy] autorelease];
+    NSString *guid = profile[iTermTabContentFollowedProfileGUIDKey] ?: [self followableGUIDOfProfile:profile];
+    if (guid) {
+        result[iTermTabContentFollowedProfileGUIDKey] = guid;
+    }
+    return result;
+}
+
+// A profile that's a modified copy of a shared one, such as a divorced
+// session's, follows the shared one.
++ (NSString *)followableGUIDOfProfile:(Profile *)profile {
+    NSString *guid = profile[KEY_GUID];
+    if (guid && [[ProfileModel sharedInstance] bookmarkWithGuid:guid]) {
+        return guid;
+    }
+    NSString *originalGUID = profile[KEY_ORIGINAL_GUID];
+    if (originalGUID && [[ProfileModel sharedInstance] bookmarkWithGuid:originalGUID]) {
+        return originalGUID;
+    }
+    return guid;
+}
+
+- (NSString *)richTabContentProfileGUID {
+    return _tabContentProfile[iTermTabContentFollowedProfileGUIDKey];
+}
+
+- (iTermTabContentConfiguration *)tabContentConfiguration {
+    // Never nil, since Swift callers can't take nil.
+    return _tabContentConfiguration ?: iTermTabContentConfiguration.disabled;
+}
+
+// Takes the followed profile's current values, if it still exists, and makes
+// the configuration from them. Returns whether the configuration changed.
+- (BOOL)loadTabContentConfiguration {
+    NSString *guid = _tabContentProfile[iTermTabContentFollowedProfileGUIDKey];
+    Profile *live = guid ? [[ProfileModel sharedInstance] bookmarkWithGuid:guid] : nil;
+    if (live) {
+        NSDictionary *updated = [PseudoTerminal tabContentProfileFromProfile:live];
+        if (![updated isEqual:_tabContentProfile]) {
+            [_tabContentProfile release];
+            _tabContentProfile = [updated retain];
+        }
+    }
+    iTermTabContentConfiguration *configuration =
+        [[[iTermTabContentConfiguration alloc] initWithProfile:_tabContentProfile] autorelease];
+    if ([configuration isEqual:_tabContentConfiguration]) {
+        return NO;
+    }
+    DLog(@"Tab content configuration for %@ is now %@", self, configuration);
+    [_tabContentConfiguration release];
+    _tabContentConfiguration = [configuration retain];
+    [_tabGroupSizingLines release];
+    _tabGroupSizingLines = nil;
+    _tabGroupSizingLinesValid = NO;
+    return YES;
+}
+
+// A window made without a profile (for a revived or undone session), or
+// restored from an arrangement saved before rich tab content was a window
+// setting, doesn't know which profile to follow. It follows its first
+// session's.
+- (void)adoptTabContentProfileFromFirstSessionIfNeeded {
+    if (_tabContentProfile[iTermTabContentFollowedProfileGUIDKey]) {
+        return;
+    }
+    Profile *sessionProfile = self.tabs.firstObject.activeSession.originalProfile;
+    // Its values too, in case that profile no longer exists.
+    NSDictionary *adopted = [PseudoTerminal tabContentProfileFromProfile:sessionProfile ?: @{}];
+    if (!adopted[iTermTabContentFollowedProfileGUIDKey]) {
+        return;
+    }
+    DLog(@"%@ follows its first session's profile %@ for rich tab content",
+         self, adopted[iTermTabContentFollowedProfileGUIDKey]);
+    [_tabContentProfile release];
+    _tabContentProfile = [adopted copy];
+    [self reloadTabContentConfiguration];
+}
+
+- (void)reloadTabContentConfiguration {
+    if (![self loadTabContentConfiguration]) {
+        return;
+    }
+    for (PTYSession *session in [self allSessions]) {
+        [session updateTabContent];
+    }
+    // The tab bar's height depends on the rich content layout.
+    [self refreshTerminal:nil];
+}
+
+- (void)statusPrioritiesDidChange:(NSNotification *)notification {
+    [_contentView.tabBarControl setNeedsDisplay:YES];
+    // The Status order's sort and headings come from the list. Held
+    // priorities are stale even if the bar isn't sorted right now.
+    [_tabBarOrder statusPrioritiesDidChange];
+}
+
 - (void)tab:(PTYTab *)tab didChangeIcon:(NSImage *)icon {
     [_contentView.tabBarControl setIcon:icon forTabWithIdentifier:tab];
+    if (tab.tabGroupID.length > 0 && tab.tabGroupCollapsed) {
+        // The tab's own cell isn't drawn while its group is collapsed. Its icon
+        // shows on the group's chip instead (-tabGroupAttentionImageWithIdentifier:),
+        // so redraw the chip.
+        [_contentView.tabBarControl tabGroupAttentionDidChangeForIdentifier:tab.tabGroupID];
+    }
 }
 
 - (void)tab:(PTYTab *)tab didChangeObjectCount:(NSInteger)objectCount {
@@ -17290,6 +19319,21 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
 - (void)tabInvalidateProxyIcon:(PTYTab *)tab {
     if (tab == self.currentTab) {
         [self updateProxyIcon];
+    }
+}
+
+- (void)tabDidChangeRichContent:(PTYTab *)tab {
+    [self tabBarSearchTextDidChange];
+    if ([iTermAdvancedSettingsModel useUnevenTabs]) {
+        // Tabs, and collapsed groups' chips, are sized to their content,
+        // which just changed.
+        [(id<PSMTabBarControlProtocol>)_contentView.tabBarControl update:NO];
+        return;
+    }
+    [_contentView.tabBarControl richContentDidChangeForTabWithIdentifier:tab];
+    if (tab.tabGroupID.length > 0 && tab.tabGroupCollapsed) {
+        // The tab is hidden, but its group's chip shows its content.
+        [_contentView.tabBarControl tabGroupAttentionDidChangeForIdentifier:tab.tabGroupID];
     }
 }
 
@@ -17340,6 +19384,10 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
 
 - (void)tabDidChangeTabStatus:(PTYTab *)tab {
     [_contentView.tabBarControl setNeedsDisplay:YES];
+    // Snoozing comes here too. Only the Status order depends on status.
+    if ([self tabBarIsSorted] && _tabBarOrder.mode == iTermTabBarOrderModeStatus) {
+        [_tabBarOrder inputsDidChange];
+    }
 }
 
 - (void)tab:(PTYTab *)tab didSetMetalEnabled:(BOOL)useMetal {
@@ -17473,6 +19521,7 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
             }
             break;
     }
+    [self updateTabBarSearchFieldAppearance];
 }
 
 - (void)toolbeltUpdateMouseCursor {
@@ -17524,6 +19573,12 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
 
 - (void)toolbeltActivateTriggerForCapturedOutputInCurrentSession:(CapturedOutput *)capturedOutput {
     [self.currentSession performActionForCapturedOutput:capturedOutput];
+}
+
+- (void)toolbeltSetState:(BOOL)state
+        ofCapturedOutput:(CapturedOutput *)capturedOutput
+                  inMark:(id<VT100ScreenMarkReading>)mark {
+    [self.currentSession.screen setState:state ofCapturedOutput:capturedOutput inMark:mark];
 }
 
 - (BOOL)toolbeltCurrentSessionHasGuid:(NSString *)guid {
@@ -17634,11 +19689,11 @@ typedef NS_ENUM(NSUInteger, iTermBroadcastCommand) {
 }
 
 - (void)tabEditActions:(PTYTab *)tab {
-    [[PreferencePanel sharedInstance] openToPreferenceWithKey:kPreferenceKeyActions];
+    [iTermSettingsRouter revealSettingWithKey:kPreferenceKeyActions];
 }
 
 - (void)tabEditSnippets:(PTYTab *)tab {
-    [[PreferencePanel sharedInstance] openToPreferenceWithKey:kPreferenceKeySnippets];
+    [iTermSettingsRouter revealSettingWithKey:kPreferenceKeySnippets];
 }
 
 - (void)updateBackgroundImage {
@@ -17748,7 +19803,7 @@ backgroundColor:(NSColor *)backgroundColor {
 - (NSArray<NSString *> *)broadcastInputHelper:(iTermBroadcastInputHelper *)helper
                      sessionsInTabWithSession:(NSString *)guid
                                 includeExited:(BOOL)includeExited {
-    PTYTab *tab = [[self tabs] objectPassingTest:^BOOL(PTYTab *tab, NSUInteger index, BOOL *stop) {
+    PTYTab *tab = [[self tabs] it_objectPassingTest:^BOOL(PTYTab *tab, NSUInteger index, BOOL *stop) {
         return [tab.sessions anyWithBlock:^BOOL(PTYSession *session) {
             return [session.guid isEqual:guid];
         }];
@@ -17972,7 +20027,7 @@ backgroundColor:(NSColor *)backgroundColor {
     // group is moved out of it and into the new one, and the members are
     // compacted into one block (inside the parent's run for a sub-group).
     NSString *gid = [self groupTabs:tabs withName:name color:color parentGroupID:parentID];
-    RLog(@"tabGroup: API created group %@ (%@) from %@ tabs", gid, name, @(tabs.count));
+    RLog(@"tabGroup: API created group %@ (%@) from %@ tabs", gid, RLogRedact(name, @"[name]"), @(tabs.count));
     completion(gid, nil);
 }
 
@@ -18018,7 +20073,7 @@ backgroundColor:(NSColor *)backgroundColor {
     for (PTYTab *member in members) {
         [member setName:name ofTabGroup:groupID];
     }
-    RLog(@"tabGroup: API renamed group %@ to %@", groupID, name);
+    RLog(@"tabGroup: API renamed group %@ to %@", groupID, RLogRedact(name, @"[name]"));
     [self updateTabColors];
     // The chip's width is derived from the name, so re-derive and relay out now.
     [self relayoutTabGroupChipsSynchronously];
@@ -18061,6 +20116,16 @@ backgroundColor:(NSColor *)backgroundColor {
                                       group_id:(NSString *)groupID
                                     collapsed:(NSNumber *)collapsed {
     if (![self apiMembersOfGroup:groupID orElseCallCompletion:completion]) {
+        return;
+    }
+    if ([self isSearchingTabBar]) {
+        // As in the UI: a search shows groups expanded whatever their state,
+        // and ending it restores that state.
+        completion(nil, [self apiTabGroupErrorWithReason:@"Tab groups can't be collapsed or expanded while the tab bar is being searched"]);
+        return;
+    }
+    if ([self tabBarIsSorted]) {
+        completion(nil, [self apiTabGroupErrorWithReason:@"Tab groups can't be collapsed or expanded while the tab bar is sorted by status or directory"]);
         return;
     }
     if (collapsed.boolValue) {
@@ -18117,8 +20182,35 @@ backgroundColor:(NSColor *)backgroundColor {
 
 #pragma mark - iTermSwipeHandler
 
+// The tabs a swipe goes among: during a search, only those shown, like
+// Next Tab.
+- (NSArray<PTYTab *> *)swipeTabs {
+    if (_swipeTabs) {
+        // A swipe is in progress. A title change could change what the
+        // search shows, but the swipe's tabs are already laid out.
+        return _swipeTabs;
+    }
+    NSArray<PTYTab *> *tabs = self.tabs;
+    if (![self tabNavigationFollowsSearch]) {
+        return tabs;
+    }
+    iTermTabBarSearchResult *result = [self tabBarSearchResultForTabs:tabs];
+    // In a sorted bar, in the order it shows.
+    NSArray<NSNumber *> *order = [self tabBarIsSorted] ? [self tabBarOrderResultForTabs:tabs store:NO].order : nil;
+    NSMutableArray<PTYTab *> *shown = [NSMutableArray array];
+    for (NSInteger i = 0; i < (NSInteger)tabs.count; i++) {
+        const NSInteger idx = order ? order[i].integerValue : i;
+        PTYTab *aTab = tabs[idx];
+        // The selected tab may not match, but the swipe starts from it.
+        if (![result.hidden[idx] boolValue] || aTab == self.currentTab) {
+            [shown addObject:aTab];
+        }
+    }
+    return shown;
+}
+
 - (BOOL)swipeHandlerShouldBeginNewSwipe {
-    return self.tabs.count > 1;
+    return [self swipeTabs].count > 1;
 }
 
 - (id)swipeHandlerBeginSessionAtOffset:(CGFloat)offset identifier:(nonnull id)identifier {
@@ -18127,15 +20219,19 @@ backgroundColor:(NSColor *)backgroundColor {
     assert(!_swipeContainerView);
     self.swipeIdentifier = identifier;
     
+    [_swipeTabs release];
+    _swipeTabs = nil;
+    _swipeTabs = [[self swipeTabs] copy];
+    NSArray<PTYTab *> *swipeTabs = _swipeTabs;
     NSRect frame = NSZeroRect;
     frame.origin.x = offset;
-    frame.size.width = self.tabs.firstObject.realRootView.frame.size.width * self.tabs.count;
-    frame.size.height = self.tabs.firstObject.realRootView.frame.size.height;
+    frame.size.width = swipeTabs.firstObject.realRootView.frame.size.width * swipeTabs.count;
+    frame.size.height = swipeTabs.firstObject.realRootView.frame.size.height;
     _swipeContainerView = [[[NSView alloc] initWithFrame:frame] autorelease];
     [self updateUseMetalInAllTabs];
     const CGFloat width = self.swipeHandlerParameters.width;
     
-    [self.tabs enumerateObjectsUsingBlock:^(PTYTab * _Nonnull tab, NSUInteger idx, BOOL * _Nonnull stop) {
+    [swipeTabs enumerateObjectsUsingBlock:^(PTYTab * _Nonnull tab, NSUInteger idx, BOOL * _Nonnull stop) {
         NSView *view = tab.realRootView;
         NSRect frame = view.frame;
         frame.origin.x = idx * width;
@@ -18152,9 +20248,10 @@ backgroundColor:(NSColor *)backgroundColor {
 }
 
 - (iTermSwipeHandlerParameters)swipeHandlerParameters {
+    NSArray<PTYTab *> *swipeTabs = [self swipeTabs];
     return (iTermSwipeHandlerParameters){
-        .count = self.tabs.count,
-        .currentIndex = [self.tabs indexOfObject:self.currentTab],
+        .count = swipeTabs.count,
+        .currentIndex = [swipeTabs indexOfObject:self.currentTab],
         .width = NSWidth(_contentView.tabView.frame)
     };
 }
@@ -18188,11 +20285,17 @@ backgroundColor:(NSColor *)backgroundColor {
     [self updateUseMetalInAllTabs];
     _swipeContainerView = nil;
     if (index == NSNotFound) {
+        [_swipeTabs release];
+        _swipeTabs = nil;
         [self.tabView selectTabViewItem:self.currentTab.tabViewItem];
         return;
     }
-    if (index >= 0 && index < self.tabs.count) {
-        [self.tabView selectTabViewItemAtIndex:index];
+    NSArray<PTYTab *> *swipeTabs = [[[self swipeTabs] retain] autorelease];
+    [_swipeTabs release];
+    _swipeTabs = nil;
+    // A tab may have closed during the swipe.
+    if (index >= 0 && index < (NSInteger)swipeTabs.count && [self.tabs containsObject:swipeTabs[index]]) {
+        [self.tabView selectTabViewItem:swipeTabs[index].tabViewItem];
     } else if (self.tabs.count) {
         [self.tabView selectLastTabViewItem:nil];
     }

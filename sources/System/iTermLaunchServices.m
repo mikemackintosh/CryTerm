@@ -158,7 +158,7 @@ static NSString *const kOldStyleUrlHandlersUserDefaultsKey = @"URLHandlers";
     panel.allowsMultipleSelection = NO;
     if ([panel runModal] == NSModalResponseOK) {
         picked = YES;
-        RLog(@"Selected app has url %@", panel.URL);
+        RLog(@"Selected app has url %@", RLogRedact(panel.URL, @"[path]"));
         NSBundle *appBundle = [NSBundle bundleWithURL:panel.URL];
         NSString *bundleId = [appBundle bundleIdentifier];
         DLog(@"Bundle id is %@", bundleId);
@@ -208,7 +208,7 @@ static NSString *const kOldStyleUrlHandlersUserDefaultsKey = @"URLHandlers";
           target:(NSString *)target
           window:(NSWindow *)window
       completion:(void (^)(BOOL ok))completion {
-    RLog(@"openFile: %@ with fragment %@", fullPath, fragment);
+    RLog(@"openFile: %@ with fragment %@", RLogRedact(fullPath, @"[path]"), RLogRedact(fragment, [NSString stringWithFormat:@"[%@ characters]", @(fragment.length)]));
     NSURL *url;
     BOOL shouldOfferToPickAppOnError = NO;
     if (fragment) {
@@ -265,7 +265,10 @@ static NSString *const kOldStyleUrlHandlersUserDefaultsKey = @"URLHandlers";
 - (BOOL)iTermIsDefaultForScheme:(NSString *)scheme {
     NSString *handlerId = [self bundleIDForDefaultHandlerForScheme:scheme];
     NSString *iTermBundleId = [[NSBundle mainBundle] bundleIdentifier];
-    BOOL result = [handlerId isEqualToString:iTermBundleId] || [@"net.sourceforge.iterm" isEqualToString:handlerId];
+    // handlerId is nil when the scheme has no handler. -isEqualToString: is declared nonnull and
+    // returns NO for nil.
+    BOOL result = ((iTermBundleId && [handlerId isEqualToString:iTermBundleId]) ||
+                   (handlerId && [@"net.sourceforge.iterm" isEqualToString:handlerId]));
     return result;
 }
 

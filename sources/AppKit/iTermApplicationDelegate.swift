@@ -220,7 +220,7 @@ extension iTermApplicationDelegate {
                                                                                              font: NSFont.systemFont(ofSize: NSFont.systemFontSize),
                                                                                              paragraphStyle: NSParagraphStyle.default)!)
             } else {
-                #if(DEBUG)
+                #if(ITERM_DEBUG)
                 it_fatalError("Index missing \(tip.identifier)")
                 #endif
             }
@@ -243,5 +243,21 @@ extension iTermApplicationDelegate {
 
     @IBAction func showSessionOverview(_ sender: Any?) {
         SessionOverviewWindowController.shared.show()
+    }
+}
+
+@objc
+extension iTermApplicationDelegate {
+    // Only so this validates the Window menu's Move Selected Tabs to New Window
+    // item when no terminal window is in the responder chain (see
+    // -validateMenuItem:). It is never enabled here, so this never runs.
+    @IBAction func moveSelectedTabsToNewWindow(_ sender: Any?) {
+    }
+}
+
+@objc
+extension iTermApplicationDelegate {
+    @IBAction func cascadeWindows(_ sender: Any?) {
+        iTermController.sharedInstance()?.cascadeWindows()
     }
 }

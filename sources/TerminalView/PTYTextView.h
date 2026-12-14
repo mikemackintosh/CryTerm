@@ -30,6 +30,7 @@
 
 @class CRunStorage;
 @class iTermAction;
+@class iTermAnnouncementViewController;
 @class iTermBidiDisplayInfo;
 @class iTermKittyDnDBridge;
 @class iTermExpect;
@@ -418,6 +419,9 @@ extern const CGFloat PTYTextViewMarginClickGraceWidth;
 - (void)textViewSaveArchive:(iTermSavePanelItem *)location;
 - (void)textViewSendCustomButtonCode:(int)code;
 - (void)textViewToggleBufferInput;
+// Shows an announcement in the session, replacing any with the same identifier.
+- (void)textViewQueueAnnouncement:(iTermAnnouncementViewController *)announcement
+                       identifier:(NSString *)identifier;
 @end
 
 @interface iTermHighlightedRow : NSObject
@@ -504,6 +508,8 @@ extern const CGFloat PTYTextViewMarginClickGraceWidth;
 @property(nonatomic, assign) BOOL useSmartCursorColor;
 @property(nonatomic, assign) BOOL hdrCursorEnabled;
 @property(nonatomic, assign) CGFloat hdrCursorBrightness;
+@property(nonatomic, assign) BOOL hdrTextEnabled;
+@property(nonatomic, assign) CGFloat hdrTextBrightness;
 
 // Transparency level. 0 to 1.
 @property(nonatomic, assign) double transparency;
@@ -577,6 +583,10 @@ typedef void (^PTYTextViewDrawingHookBlock)(iTermTextDrawingHelper *);
 @property (nonatomic, readonly) iTermTextDrawingHelper *drawingHelper;
 
 @property (nonatomic, readonly) double transparencyAlpha;
+
+// Extra transparency in 0-1 applied on top of the profile's, used when inactive panes are
+// dimmed by becoming see-through. 0 means none.
+@property (nonatomic) double dimmingTransparency;
 
 // Is the cursor eligible to blink?
 @property (nonatomic, readonly) BOOL isCursorBlinking;
@@ -881,6 +891,12 @@ extendResultsAcrossSoftBoundaries:(BOOL)extendResultsAcrossSoftBoundaries;
 + (int)accessibilityLogicalXForVisualX:(int)visualX
                               bidiInfo:(iTermBidiDisplayInfo *)bidiInfo;
 
+// The coordinate to send in a mouse report when the mouse is over `visualCoord`,
+// a column and a row of the live screen. A program that tracks the mouse knows
+// only the cells it wrote, so on a bidi-reordered line it gets the cell that is
+// drawn under the mouse, not the column the mouse is in.
+- (VT100GridCoord)mouseReportCoordForVisualCoord:(VT100GridCoord)visualCoord;
+
 // Best-effort VISUAL column span for a LOGICAL column range on one line, for
 // accessibility bounds. A logical range can be visually discontiguous on a bidi
 // line; this returns the tight bounding visual span (correct for VoiceOver focus
@@ -937,6 +953,11 @@ extendResultsAcrossSoftBoundaries:(BOOL)extendResultsAcrossSoftBoundaries;
 - (iTermSelection *)selectionForCommandAndOutputOfMark:(id<VT100ScreenMarkReading>)mark;
 - (void)smearCursorIfNeededWithDrawingHelper:(iTermTextDrawingHelper *)drawingHelper;
 - (void)didFoldOrUnfold;
+
+// Called by the delegate when the terminal enters or leaves the alternate
+// screen.
+- (void)softAlternateScreenModeDidChangeTo:(BOOL)enabled;
+
 - (BOOL)updateMarginColor;
 - (NSRect)configureIndicatorsHelperWithRightMargin:(CGFloat)rightMargin;
 

@@ -12,13 +12,11 @@
 #import "ITAddressBookMgr.h"
 #import "iTermColorPresets.h"
 #import "iTermDynamicProfileManager.h"
-#import "iTermPreferenceDidChangeNotification.h"
 #import "iTermProfilePreferences.h"
 #import "iTermSizeRememberingView.h"
 #import "iTermTextPopoverViewController.h"
 #import "iTermWarning.h"
 #import "NSAppearance+iTerm.h"
-#import "NSAlert+iTerm.h"
 #import "NSArray+iTerm.h"
 #import "NSColor+iTerm.h"
 #import "NSDictionary+iTerm.h"
@@ -100,6 +98,8 @@ static NSString * const kColorGalleryURL = @"https://www.iterm2.com/colorgallery
     IBOutlet NSButton *_useSmartCursorColor;
     IBOutlet NSButton *_hdrCursor;
     IBOutlet NSSlider *_hdrCursorBrightness;
+    IBOutlet NSButton *_hdrText;
+    IBOutlet NSSlider *_hdrTextBrightness;
     IBOutlet NSButton *_useThemeMarkColors;
     IBOutlet NSButton *_useActivePaneBorder;
     IBOutlet iTermSettingsColorWell *_activePaneBorderColor;
@@ -286,6 +286,17 @@ static NSString * const kColorGalleryURL = @"https://www.iterm2.com/colorgallery
                           type:kPreferenceInfoTypeCheckbox];
     info.observer = ^() { [weakSelf updateColorControlsEnabled]; };
 
+    info = [self defineControl:_hdrText
+                           key:KEY_HDR_TEXT
+                   relatedView:nil
+                          type:kPreferenceInfoTypeCheckbox];
+    info.observer = ^() { [weakSelf updateColorControlsEnabled]; };
+
+    [self defineControl:_hdrTextBrightness
+                    key:KEY_HDR_TEXT_BRIGHTNESS
+            displayName:NSLocalizedStringWithDefaultValue(@"ProfilesColors.HDRTextBrightness", nil, [NSBundle mainBundle], @"HDR text brightness", @"Display name for the slider that sets the brightness of HDR text, used by settings search")
+                   type:kPreferenceInfoTypeSlider];
+
     [self defineControl:_hdrCursorBrightness
                     key:KEY_HDR_CURSOR_BRIGHTNESS
             displayName:NSLocalizedStringWithDefaultValue(@"ProfilesColors.HDRCursorBrightness", nil, [NSBundle mainBundle], @"HDR cursor brightness", @"Display name for the slider that sets the peak brightness of the HDR cursor, used by settings search")
@@ -414,53 +425,34 @@ static NSString * const kColorGalleryURL = @"https://www.iterm2.com/colorgallery
     // Copy the shared colors to the per-mode colors in user defaults if they do not already exist.
     RLog(@"-- begin copying colors --");
     Profile *profile = [self.delegate profilePreferencesCurrentProfile];
-    for (NSString *baseKey in [self keysForBulkCopy]) {
-        if ([baseKey isEqualToString:KEY_USE_SEPARATE_COLORS_FOR_LIGHT_AND_DARK_MODE] ||
-            [baseKey isEqualToString:KEY_USE_THEME_MARK_COLORS]) {
-            // These are not per-appearance color values, so they have no (Light)/
-            // (Dark) variants. Don't snapshot them into suffixed copies, or the
-            // stale copy would later clobber the base value in
-            // copyCurrentModeColorsToShared.
-            DLog(@"Ignore %@", baseKey);
-            continue;
-        }
-        for (NSString *suffix in @[ COLORS_LIGHT_MODE_SUFFIX, COLORS_DARK_MODE_SUFFIX ]) {
-            NSString *key = [baseKey stringByAppendingString:suffix];
-            id newValue = [super objectForKey:baseKey];
-            if (!newValue) {
-                DLog(@"Have no value for %@", baseKey);
-                continue;
-            }
-            if (profile[key] != nil) {
-                DLog(@"Already have a non-default value key %@", key);
-                continue;
-            }
-            DLog(@"Set %@ = %@ [baseKey=%@]", key, newValue, baseKey);
-            [super setObject:newValue forKey:key];
-        }
-    }
+    NSDictionary<NSString *, id> *values =
+        [iTermProfileColorModes valuesForTurningModesOnInProfile:profile keys:[self baseKeysForBulkCopy]];
+    [values enumerateKeysAndObjectsUsingBlock:^(NSString *key, id value, BOOL *stop) {
+        DLog(@"Set %@ = %@", key, value);
+        [super setObject:value forKey:key];
+    }];
     RLog(@"-- finished copying colors --");
 }
 
 - (void)copyCurrentModeColorsToShared {
     RLog(@"-- begin copying colors to shared --");
-    NSString *suffix = _mode.selectedTag == 1 ? COLORS_DARK_MODE_SUFFIX : COLORS_LIGHT_MODE_SUFFIX;
-    for (NSString *baseKey in [self keysForBulkCopy]) {
-        if ([baseKey isEqualToString:KEY_USE_SEPARATE_COLORS_FOR_LIGHT_AND_DARK_MODE] ||
-            [baseKey isEqualToString:KEY_USE_THEME_MARK_COLORS]) {
-            // Not per-appearance; never collapse a suffixed copy back onto the base.
-            continue;
-        }
-        NSString *key = [baseKey stringByAppendingString:suffix];
-        id newValue = [super objectForKey:key];
-        if (!newValue) {
-            DLog(@"Have no value for %@", key);
-            continue;
-        }
-        DLog(@"Set %@ = %@ [source key=%@]", baseKey, newValue, key);
-        [super setObject:newValue forKey:baseKey];
-    }
+    Profile *profile = [self.delegate profilePreferencesCurrentProfile];
+    // The unsuffixed keys: this runs while modes are still on, when -keysForBulkCopy gives the
+    // suffixed ones.
+    NSDictionary<NSString *, id> *values =
+        [iTermProfileColorModes valuesForTurningModesOffInProfile:profile
+                                                             keys:[self baseKeysForBulkCopy]
+                                                             dark:_mode.selectedTag == 1];
+    [values enumerateKeysAndObjectsUsingBlock:^(NSString *key, id value, BOOL *stop) {
+        DLog(@"Set %@ = %@", key, value);
+        [super setObject:value forKey:key];
+    }];
     RLog(@"-- finished copying colors to shared --");
+}
+
+// The keys of the pane's controls, without (Light) or (Dark).
+- (NSArray<NSString *> *)baseKeysForBulkCopy {
+    return [super keysForBulkCopy];
 }
 
 - (void)maybeWarnAboutExcessiveContrast {
@@ -475,6 +467,7 @@ static NSString * const kColorGalleryURL = @"https://www.iterm2.com/colorgallery
     _underlineColor.enabled = [self boolForKey:KEY_USE_UNDERLINE_COLOR];
     _activePaneBorderColor.enabled = [self boolForKey:KEY_USE_ACTIVE_PANE_BORDER];
     _hdrCursorBrightness.enabled = [self boolForKey:KEY_HDR_CURSOR];
+    _hdrTextBrightness.enabled = [self boolForKey:KEY_HDR_TEXT];
 
     const BOOL smartCursorColorSelected = [self boolForKey:KEY_SMART_CURSOR_COLOR];
     const BOOL shouldEnableSmartCursorColor = ([self intForKey:KEY_CURSOR_TYPE] == CURSOR_BOX);
@@ -1054,14 +1047,14 @@ static NSString * const kColorGalleryURL = @"https://www.iterm2.com/colorgallery
     switch ((iTermPreferencesTabStyle)[iTermPreferences intForKey:kPreferenceKeyTabStyle]) {
         case TAB_STYLE_LIGHT:
         case TAB_STYLE_LIGHT_HIGH_CONTRAST:
-            message = NSLocalizedStringWithDefaultValue(@"ProfilesColors.ThemeForcesLightMode", nil, [NSBundle mainBundle], @"Your theme always uses light mode, so the dark mode colors won’t be used unless you change the theme. You can change it in Settings > Appearance > General > Theme.", @"Warning shown in profile color settings when the app theme is set to a light theme, which overrides the system appearance");
+            message = [NSString stringWithFormat:NSLocalizedStringWithDefaultValue(@"ProfilesColors.ThemeForcesLightModeIn", nil, [NSBundle mainBundle], @"Your theme always uses light mode, so the dark mode colors won’t be used unless you change the theme. You can change it in “%@”.", @"Warning shown in profile color settings when the app theme is set to a light theme, which overrides the system appearance. %@ is the path to a setting in Settings, such as “Settings › General › Magic › GPU rendering”, shown verbatim. Use words that take the grammatical case themselves so the path needn’t change form (as in German “unter „%@“” or Russian “в разделе «%@»”)."), [iTermSettingsPath pathToReference:iTermSettingsPathReferenceTheme]];
             break;
         case TAB_STYLE_DARK:
         case TAB_STYLE_DARK_HIGH_CONTRAST:
         case TAB_STYLE_AUTOMATIC:
         case TAB_STYLE_MINIMAL:
         case TAB_STYLE_COMPACT:
-            message = NSLocalizedStringWithDefaultValue(@"ProfilesColors.ThemeForcesDarkMode", nil, [NSBundle mainBundle], @"Your theme always uses dark mode, so the light mode colors won’t be used unless you change the theme. You can change it in Settings > Appearance > General > Theme.", @"Warning shown in profile color settings when the app theme is set to a dark theme, which overrides the system appearance");
+            message = [NSString stringWithFormat:NSLocalizedStringWithDefaultValue(@"ProfilesColors.ThemeForcesDarkModeIn", nil, [NSBundle mainBundle], @"Your theme always uses dark mode, so the light mode colors won’t be used unless you change the theme. You can change it in “%@”.", @"Warning shown in profile color settings when the app theme is set to a dark theme, which overrides the system appearance. %@ is the path to a setting in Settings, such as “Settings › General › Magic › GPU rendering”, shown verbatim. Use words that take the grammatical case themselves so the path needn’t change form (as in German “unter „%@“” or Russian “в разделе «%@»”)."), [iTermSettingsPath pathToReference:iTermSettingsPathReferenceTheme]];
             break;
     }
     [_modeWarning it_showWarning:message];

@@ -8,7 +8,6 @@
 #import "iTermStatusBarViewController.h"
 
 #import "DebugLogging.h"
-#import "iTermStatusBarAutoRainbowController.h"
 #import "iTermStatusBarFixedSpacerComponent.h"
 #import "iTermStatusBarLayout.h"
 #import "iTermStatusBarLayoutAlgorithm.h"
@@ -19,7 +18,7 @@
 #import "iTermVariableScope.h"
 #import "NSArray+iTerm.h"
 #import "NSColor+iTerm.h"
-#import "NSImageView+iTerm.h"
+#import "iTerm2SharedARC-Swift.h"
 #import "NSObject+iTerm.h"
 #import "NSTimer+iTerm.h"
 #import "NSView+iTerm.h"
@@ -52,6 +51,8 @@ static const CGFloat iTermStatusBarViewControllerBottomMargin = 0;
     if (self) {
         _scope = scope;
         _layout = layout;
+        // No component is visible until the first layout pass chooses which ones fit.
+        _visibleContainerViews = @[];
         _autoRainbowController = [[iTermStatusBarAutoRainbowController alloc] initWithStyle:layout.advancedConfiguration.autoRainbowStyle];
         _autoRainbowController.delegate = self;
         [[NSNotificationCenter defaultCenter] addObserver:self
@@ -85,7 +86,7 @@ static const CGFloat iTermStatusBarViewControllerBottomMargin = 0;
     if (!self.mustShowSearchComponent) {
         return nil;
     }
-    return [_containerViews objectPassingTest:^BOOL(iTermStatusBarContainerView *containerView, NSUInteger index, BOOL *stop) {
+    return [_containerViews it_objectPassingTest:^BOOL(iTermStatusBarContainerView *containerView, NSUInteger index, BOOL *stop) {
         return containerView.component.statusBarComponentSearchViewController != nil;
     }];
 }
@@ -209,13 +210,13 @@ static const CGFloat iTermStatusBarViewControllerBottomMargin = 0;
     [self.view layoutSubtreeIfNeeded];
 }
 
-- (NSViewController<iTermFindViewController> *)searchViewController {
+- (nullable NSViewController<iTermFindViewController> *)searchViewController {
     return [_containerViews mapWithBlock:^id(iTermStatusBarContainerView *containerView) {
         return containerView.component.statusBarComponentSearchViewController;
     }].firstObject;
 }
 
-- (NSViewController<iTermFindViewController> *)filterViewController {
+- (nullable NSViewController<iTermFindViewController> *)filterViewController {
     return [_containerViews mapWithBlock:^id(iTermStatusBarContainerView *containerView) {
         return containerView.component.statusBarComponentFilterViewController;
     }].firstObject;
@@ -239,8 +240,8 @@ static const CGFloat iTermStatusBarViewControllerBottomMargin = 0;
     }
 }
 
-- (iTermStatusBarContainerView *)containerViewForComponent:(id<iTermStatusBarComponent>)component {
-    return [_containerViews objectPassingTest:^BOOL(iTermStatusBarContainerView *containerView, NSUInteger index, BOOL *stop) {
+- (nullable iTermStatusBarContainerView *)containerViewForComponent:(id<iTermStatusBarComponent>)component {
+    return [_containerViews it_objectPassingTest:^BOOL(iTermStatusBarContainerView *containerView, NSUInteger index, BOOL *stop) {
         return [containerView.component isEqualToComponent:component];
     }];
 }
@@ -308,13 +309,13 @@ static const CGFloat iTermStatusBarViewControllerBottomMargin = 0;
 }
 
 - (nullable __kindof id<iTermStatusBarComponent>)componentWithIdentifier:(NSString *)identifier {
-    return [_containerViews objectPassingTest:^BOOL(iTermStatusBarContainerView *element, NSUInteger index, BOOL *stop) {
+    return [_containerViews it_objectPassingTest:^BOOL(iTermStatusBarContainerView *element, NSUInteger index, BOOL *stop) {
         return [element.component.statusBarComponentIdentifier isEqual:identifier];
     }].component;
 }
 
 - (nullable __kindof id<iTermStatusBarComponent>)visibleComponentWithIdentifier:(NSString *)identifier {
-    return [_visibleContainerViews objectPassingTest:^BOOL(iTermStatusBarContainerView *element, NSUInteger index, BOOL *stop) {
+    return [_visibleContainerViews it_objectPassingTest:^BOOL(iTermStatusBarContainerView *element, NSUInteger index, BOOL *stop) {
         return [element.component.statusBarComponentIdentifier isEqual:identifier];
     }].component;
 }
@@ -348,7 +349,7 @@ static const CGFloat iTermStatusBarViewControllerBottomMargin = 0;
     [self.view setNeedsLayout:YES];
 }
 
-- (NSColor *)statusBarComponentDefaultTextColor {
+- (nullable NSColor *)statusBarComponentDefaultTextColor {
     return [self.delegate statusBarDefaultTextColor];
 }
 

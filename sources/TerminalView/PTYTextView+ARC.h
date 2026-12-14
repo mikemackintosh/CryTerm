@@ -36,7 +36,7 @@ iTermURLActionHelperDelegate>
 
 #pragma mark - Coordinate Space Conversions
 
-- (NSPoint)clickPoint:(NSEvent *)event allowRightMarginOverflow:(BOOL)allowRightMarginOverflow;
+- (NSPoint)clickPoint:(nullable NSEvent *)event allowRightMarginOverflow:(BOOL)allowRightMarginOverflow;
 
 - (NSPoint)windowLocationToRowCol:(NSPoint)locationInWindow
          allowRightMarginOverflow:(BOOL)allowRightMarginOverflow;
@@ -44,10 +44,16 @@ iTermURLActionHelperDelegate>
 - (VT100GridCoord)coordForPoint:(NSPoint)locationInTextView
        allowRightMarginOverflow:(BOOL)allowRightMarginOverflow;
 
+// Like coordForPoint:allowRightMarginOverflow:, but a point in the right `fraction` of a column's
+// width gives the next column. Pass 0 for the column under the point.
+- (VT100GridCoord)coordForPoint:(NSPoint)locationInTextView
+       allowRightMarginOverflow:(BOOL)allowRightMarginOverflow
+           nextNeighborFraction:(CGFloat)fraction;
+
 - (NSPoint)pointForCoord:(VT100GridCoord)coord;
 
 - (VT100GridCoord)coordForPointInWindow:(NSPoint)point;
-- (VT100GridCoord)coordForEvent:(NSEvent *)event;
+- (VT100GridCoord)coordForEvent:(nullable NSEvent *)event;
 - (VT100GridCoord)coordForMouseLocation:(NSPoint)screenPoint;
 
 #pragma mark - Inline Images
@@ -83,14 +89,18 @@ iTermURLActionHelperDelegate>
 #pragma mark - Mouse Cursor
 
 // Returns whether any change was made.
-- (BOOL)updateCursor:(NSEvent *)event action:(nullable URLAction *)action;
-- (void)updateCursorAndUnderlinedRange:(NSEvent *)event;
+- (BOOL)updateCursor:(nullable NSEvent *)event action:(nullable URLAction *)action;
+- (void)updateCursorAndUnderlinedRange:(nullable NSEvent *)event;
 - (BOOL)setCursor:(NSCursor *)cursor;
-- (BOOL)mouseIsOverImageInEvent:(NSEvent *)event;
+- (BOOL)mouseIsOverImageInEvent:(nullable NSEvent *)event;
 
 #pragma mark - Quicklook
 
 - (void)handleQuickLookWithEvent:(NSEvent *)event;
+
+// Removes the underline because this view or its window lost focus, but keeps the hover cue’s
+// underline while the hover preview it marks is open.
+- (BOOL)removeUnderlineForFocusChange;
 
 #pragma mark - Copy to Pasteboard
 
@@ -183,7 +193,8 @@ typedef NS_ENUM(NSUInteger, iTermContentNavigationAction) {
 #pragma mark - Marks
 
 - (VT100GridCoordRange)coordRangeForMark:(id<VT100ScreenMarkReading>)mark;
-- (BOOL)revealAnnotationsAt:(VT100GridCoord)coord toggle:(BOOL)toggle;
+// `visualCoord` is the cell clicked, as the mouse sees it.
+- (BOOL)revealAnnotationsAt:(VT100GridCoord)visualCoord toggle:(BOOL)toggle;
 - (void)hideAllAnnotations;
 
 #pragma mark - Selection Replacement

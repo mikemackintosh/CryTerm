@@ -10,8 +10,6 @@
 #import "iTerm2SharedARC-Swift.h"
 #import "iTermAlertBuiltInFunction.h"
 #import "iTermReflection.h"
-#import "iTermSetStatusBarComponentUnreadCountBuiltInFunction.h"
-#import "iTermTabGroupBuiltInFunctions.h"
 #import "iTermVariableReference.h"
 #import "NSArray+iTerm.h"
 #import "NSDictionary+iTerm.h"
@@ -208,6 +206,8 @@ NSString *iTermNamespaceFromSignature(NSString *signature) {
     [iTermGetStringBuiltInFunction registerBuiltInFunction];
     [iTermGetPolyModalAlertBuiltInFunction registerBuiltInFunction];
     [iTermFocusBuiltInFunction registerBuiltInFunction];
+    [iTermWorkgroupMemberBuiltInFunction registerBuiltInFunction];
+    [iTermAgentConversationBuiltInFunction registerBuiltInFunction];
     [iTermSetStatusBarComponentUnreadCountBuiltInFunction registerBuiltInFunction];
     [iTermOpenPanelBuiltInFunction registerBuiltInFunction];
     [iTermPasteBuiltInFunction registerBuiltInFunction];
@@ -215,6 +215,7 @@ NSString *iTermNamespaceFromSignature(NSString *signature) {
     [iTermGetProfilePropertyBuiltInFunction registerBuiltInFunction];
     [iTermColorAlphaBuiltInFunction registerBuiltInFunction];
     [iTermInterpolateBuiltInFunction registerBuiltInFunction];
+    [iTermEscapeHTMLBuiltInFunction registerBuiltInFunction];
     [iTermURLEncodeBuiltInFunction registerBuiltInFunction];
     [iTermTmuxFormatBuiltInFunction registerBuiltInFunction];
     [iTermSetStatusBuiltInFunction registerBuiltInFunction];

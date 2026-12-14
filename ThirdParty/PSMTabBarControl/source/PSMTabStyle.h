@@ -43,6 +43,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSRect)indicatorRectForTabCell:(PSMTabBarCell *)cell;
 - (NSRect)progressBarRectForTabCell:(PSMTabBarCell *)cell;
 @optional
+// NO if -leftMarginForTabBarControl ignores the bar's left inset, so changing
+// the inset never moves the tabs. Without it the margin is assumed to grow with
+// the inset.
+- (BOOL)leftMarginFollowsInsets;
 - (nullable NSBezierPath *)progressBarClipPathForTabCell:(PSMTabBarCell *)cell;
 // The path to stroke, `lineWidth` wide, to mark the tab a tab switcher has highlighted. It should
 // follow the shape this style gives tabs and stay inside the cell. Without it the bar strokes the
@@ -86,6 +90,16 @@ NS_ASSUME_NONNULL_BEGIN
 - (CGFloat)tabGroupCollapsedChipCellWidthForName:(NSString *)name
                                      memberCount:(NSInteger)count
                                           nested:(BOOL)nested;
+// Width a collapsed group's chip needs to show these rich content lines (see
+// -[PSMTabBarControl richLinesForTabGroupIdentifier:]), padding included.
+- (CGFloat)tabGroupCollapsedChipWidthForRichLines:(NSArray<PSMTabRichLine *> *)lines;
+// Height a collapsed group's chip needs on a vertical bar to show these lines
+// below its name, where headerHeight is an expanded group's header height.
+- (CGFloat)tabGroupCollapsedChipHeightForRichLines:(NSArray<PSMTabRichLine *> *)lines
+                                      headerHeight:(CGFloat)headerHeight;
+// Whether a collapsed group's chip shows its members' rich content lines and
+// so is sized like a tab. YES if not implemented.
+- (BOOL)showsRichContentOnCollapsedTabGroupChips;
 @required
 - (NSRect)objectCounterRectForTabCell:(PSMTabBarCell *)cell;
 - (float)minimumWidthOfTabCell:(PSMTabBarCell *)cell;
@@ -132,6 +146,31 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, readonly) NSSize addTabButtonSize;
 @property (nonatomic, readonly) CGFloat tabBarHeight;
+
+@optional
+// Fills part of a section heading or the strip beside its indented tabs, for
+// a style whose bar background doesn't match its unselected tabs. Leave it
+// unimplemented to show the bar's background.
+- (void)drawSectionBackgroundInRect:(NSRect)rect;
+// Whether the guide line beside a section's tabs marks the selected one. NO
+// for a style whose selected tab already stands out. YES if unimplemented.
+- (BOOL)sectionGuideMarksSelectedTab;
+// Room between the guide line beside a section's tabs and the tabs, for a
+// style whose tabs would cover a line at their edge. 0 if unimplemented.
+- (CGFloat)sectionGuideGap;
+// The normal height of a group header row in a vertical bar, for styles whose
+// tabBarHeight doesn't give it. Rows made taller for rich tab content don't
+// make the header taller.
+@property (nonatomic, readonly) CGFloat verticalTabGroupHeaderHeight;
+
+// The point size the style draws tab titles at.
+@property (nonatomic, readonly) CGFloat fontSize;
+
+// How much of a tab's height the style spends on chrome, such as a background
+// inset from the cell, beyond what rich tab content lines and their padding
+// need. Tabs are made that much taller.
+@property (nonatomic, readonly) CGFloat richContentChromeHeight;
+@required
 @property (nonatomic) PSMTabBarOrientation orientation;
 
 @end

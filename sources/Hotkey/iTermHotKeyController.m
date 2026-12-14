@@ -210,14 +210,6 @@ NSString *const TERMINAL_ARRANGEMENT_PROFILE_GUID = @"Hotkey Profile GUID";
     return YES;
 }
 
-- (BOOL)anyProfileHotkeyWindowHasInvalidState {
-    return [[[self profileHotkeyWindowsIndex] values] filteredArrayUsingBlock:^BOOL(iTermProfileHotKey *obj) {
-        const BOOL result = obj.windowController.ptyWindow.it_restorableStateInvalid;
-        obj.windowController.ptyWindow.it_restorableStateInvalid = NO;
-        return result;
-    }].count == 0;
-}
-
 - (NSArray *)restorableStates {
     NSMutableArray *array = [NSMutableArray array];
     for (__kindof iTermBaseHotKey *hotkey in _hotKeys) {
@@ -321,16 +313,15 @@ NSString *const TERMINAL_ARRANGEMENT_PROFILE_GUID = @"Hotkey Profile GUID";
 }
 
 - (NSArray<iTermHotKeyDescriptor *> *)descriptorsForProfileHotKeysExcept:(Profile *)profile {
+    // A nil profile, or one without a GUID, excludes no profile.
+    NSString *const excludedGUID = profile[KEY_GUID];
     return [self.profileHotKeys flatMapWithBlock:^id(iTermProfileHotKey *profileHotKey) {
-        if (![profileHotKey.profile[KEY_GUID] isEqualToString:profile[KEY_GUID]]) {
+        if (!excludedGUID || ![profileHotKey.profile[KEY_GUID] isEqualToString:excludedGUID]) {
             NSMutableArray *result = [NSMutableArray array];
-            if ([iTermProfilePreferences stringForKey:KEY_HAS_HOTKEY inProfile:profileHotKey.profile]) {
-                NSUInteger keyCode = [iTermProfilePreferences unsignedIntegerForKey:KEY_HOTKEY_KEY_CODE
-                                                                          inProfile:profileHotKey.profile];
-                NSEventModifierFlags modifiers = [iTermProfilePreferences unsignedIntegerForKey:KEY_HOTKEY_MODIFIER_FLAGS
-                                                                                      inProfile:profileHotKey.profile];
-                [result addObject:[iTermHotKeyDescriptor descriptorWithKeyCode:keyCode
-                                                                     modifiers:modifiers]];
+            // These are the main hotkey and the additional ones. A main hotkey that is not assigned
+            // is left out, because its key code of 0 is also the key code of the A key.
+            for (iTermShortcut *shortcut in [iTermShortcut shortcutsForProfile:profileHotKey.profile]) {
+                [result addObject:shortcut.descriptor];
             }
 
             if ([iTermProfilePreferences boolForKey:KEY_HOTKEY_ACTIVATE_WITH_MODIFIER inProfile:profileHotKey.profile]) {
@@ -347,10 +338,17 @@ NSString *const TERMINAL_ARRANGEMENT_PROFILE_GUID = @"Hotkey Profile GUID";
 }
 
 - (NSArray<PseudoTerminal *> *)siblingWindowControllersOf:(PseudoTerminal *)windowController {
-    NSArray<iTermHotKeyDescriptor *> *referenceHotKeyDescriptors = [[self profileHotKeyForWindowController:windowController] hotKeyDescriptors];
-    iTermHotKeyDescriptor *referenceModifierActivationDescriptor = [[self profileHotKeyForWindowController:windowController] modifierActivationDescriptor];
+    iTermProfileHotKey *referenceHotKey = [self profileHotKeyForWindowController:windowController];
+    NSArray<iTermHotKeyDescriptor *> *referenceHotKeyDescriptors = referenceHotKey.hotKeyDescriptors;
+    iTermHotKeyDescriptor *referenceModifierActivationDescriptor = referenceHotKey.modifierActivationDescriptor;
+    // A hotkey that is opened only by double-tapping a modifier has an empty list of key
+    // combinations. Two empty lists are equal, but such hotkeys do not share a key combination.
+    const BOOL referenceHasKeyCombination = referenceHotKeyDescriptors.count > 0;
     return [self.profileHotKeys mapWithBlock:^id(iTermProfileHotKey *profileHotKey) {
-        if ([profileHotKey.hotKeyDescriptors isEqual:referenceHotKeyDescriptors] ||
+        // A window is always in its own result, even if its hotkey has since been cleared, because
+        // PseudoTerminal hides a window that loses the keyboard by hiding everything in this list.
+        if (profileHotKey == referenceHotKey ||
+            (referenceHasKeyCombination && [profileHotKey.hotKeyDescriptors isEqual:referenceHotKeyDescriptors]) ||
             [profileHotKey.modifierActivationDescriptor isEqual:referenceModifierActivationDescriptor]) {
             NSWindowController *windowController = profileHotKey.windowController.weaklyReferencedObject;
             if (windowController) {
@@ -463,9 +461,9 @@ NSString *const TERMINAL_ARRANGEMENT_PROFILE_GUID = @"Hotkey Profile GUID";
 
 - (iTermProfileHotKey *)profileHotKeyForGUID:(NSString *)guid {
     NSArray<iTermProfileHotKey *> *profileHotKeys = [_hotKeys objectsOfClasses:@[ [iTermProfileHotKey class] ]];
-    iTermProfileHotKey *profileHotKey = [profileHotKeys objectPassingTest:^BOOL(iTermProfileHotKey *element,
-                                                                                NSUInteger index,
-                                                                                BOOL *stop) {
+    iTermProfileHotKey *profileHotKey = [profileHotKeys it_objectPassingTest:^BOOL(iTermProfileHotKey *element,
+                                                                                   NSUInteger index,
+                                                                                   BOOL *stop) {
         return [element.profile[KEY_GUID] isEqualToString:guid];
     }];
     return profileHotKey;

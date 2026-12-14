@@ -35,7 +35,9 @@ static NSString *const iTermStatusBarSharedFontKey = @"shared font";
                              updatedKeys:(NSSet<NSString *> *)updatedKeys;
 - (BOOL)statusBarComponentIsInSetupUI:(id<iTermStatusBarComponent>)component;
 - (void)statusBarComponentPreferredSizeDidChange:(id<iTermStatusBarComponent>)component;
-- (NSColor *)statusBarComponentDefaultTextColor;
+// Returns nil when there is no default text color. The component then uses
+// its own fallback color.
+- (nullable NSColor *)statusBarComponentDefaultTextColor;
 - (BOOL)statusBarComponentIsVisible:(id<iTermStatusBarComponent>)component;
 - (NSFont *)statusBarComponentTerminalFont:(id<iTermStatusBarComponent>)component;
 - (BOOL)statusBarComponentTerminalBackgroundColorIsDark:(id<iTermStatusBarComponent>)component;
@@ -81,7 +83,7 @@ forInvocation:(NSString *)invocation
 + (NSDictionary *)statusBarComponentDefaultKnobs;
 
 - (instancetype)initWithConfiguration:(NSDictionary<iTermStatusBarComponentConfigurationKey, id> *)configuration
-                                scope:(iTermVariableScope *)scope;
+                                scope:(nullable iTermVariableScope *)scope;
 
 - (nullable NSImage *)statusBarComponentIcon;
 

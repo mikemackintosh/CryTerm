@@ -50,6 +50,7 @@
 @property (nonatomic, copy, readwrite) NSDictionary<NSString *, id> *terminfoValues;
 @property (nonatomic, readwrite) BOOL alertOnNextMark;
 @property (nonatomic, readwrite) double dimmingAmount;
+@property (nonatomic, readwrite) double dimmingGrayLevel;
 @property (nonatomic, readwrite) BOOL publishing;
 @property (nonatomic, readwrite) BOOL terminalCanChangeBlink;
 @property (nonatomic, strong, readwrite, nullable) NSNumber *desiredComposerRows;
@@ -59,6 +60,8 @@
 @property (nonatomic, readwrite) BOOL wantsCommandChangeNotifications;
 @property (nonatomic, readwrite) BOOL osc52;
 @property (nonatomic, readwrite) BOOL sessionIsVisible;
+@property (nonatomic, readwrite) BOOL smartCursorColor;
+@property (nonatomic, readwrite) BOOL selectedTextKeepsItsColor;
 @property (nonatomic, readwrite) BOOL audibleBell;
 @property (nonatomic, readwrite) BOOL showBellIndicator;
 @property (nonatomic, readwrite) BOOL flashBell;
@@ -109,6 +112,7 @@
 @synthesize loggingEnabled = _loggingEnabled;
 @synthesize alertOnNextMark = _alertOnNextMark;
 @synthesize dimmingAmount = _dimmingAmount;
+@synthesize dimmingGrayLevel = _dimmingGrayLevel;
 @synthesize publishing = _publishing;
 @synthesize terminalCanChangeBlink = _terminalCanChangeBlink;
 @synthesize desiredComposerRows = _desiredComposerRows;
@@ -118,6 +122,8 @@
 @synthesize wantsCommandChangeNotifications = _wantsCommandChangeNotifications;
 @synthesize osc52 = _osc52;
 @synthesize sessionIsVisible = _sessionIsVisible;
+@synthesize smartCursorColor = _smartCursorColor;
+@synthesize selectedTextKeepsItsColor = _selectedTextKeepsItsColor;
 @synthesize audibleBell = _audibleBell;
 @synthesize showBellIndicator = _showBellIndicator;
 @synthesize flashBell = _flashBell;
@@ -172,6 +178,7 @@
         _terminfoValues = other.terminfoValues;
         _alertOnNextMark = other.alertOnNextMark;
         _dimmingAmount = other.dimmingAmount;
+        _dimmingGrayLevel = other.dimmingGrayLevel;
         _publishing = other.publishing;
         _terminalCanChangeBlink = other.terminalCanChangeBlink;
         _desiredComposerRows = other.desiredComposerRows;
@@ -181,6 +188,8 @@
         _wantsCommandChangeNotifications = other.wantsCommandChangeNotifications;
         _osc52 = other.osc52;
         _sessionIsVisible = other.sessionIsVisible;
+        _smartCursorColor = other.smartCursorColor;
+        _selectedTextKeepsItsColor = other.selectedTextKeepsItsColor;
         _audibleBell = other.audibleBell;
         _showBellIndicator = other.showBellIndicator;
         _flashBell = other.flashBell;
@@ -243,6 +252,7 @@
                             @"terminfoValues": _terminfoValues ?: @"",
                             @"alertOnNextMark": @(_alertOnNextMark),
                             @"dimmingAmount": @(_dimmingAmount),
+                            @"dimmingGrayLevel": @(_dimmingGrayLevel),
                             @"publishing": @(_publishing),
                             @"terminalCanChangeBlink": @(_terminalCanChangeBlink),
                             @"desiredComposerRows": _desiredComposerRows ?: [NSNull null],
@@ -252,6 +262,8 @@
                             @"wantsCommandChangeNotifications": @(_wantsCommandChangeNotifications),
                             @"osc52": @(_osc52),
                             @"sessionIsVisible": @(_sessionIsVisible),
+                            @"smartCursorColor": @(_smartCursorColor),
+                            @"selectedTextKeepsItsColor": @(_selectedTextKeepsItsColor),
                             @"audibleBell": @(_audibleBell),
                             @"showBellIndicator": @(_showBellIndicator),
                             @"flashBell": @(_flashBell),
@@ -317,6 +329,7 @@
 @dynamic terminfoValues;
 @dynamic alertOnNextMark;
 @dynamic dimmingAmount;
+@dynamic dimmingGrayLevel;
 @dynamic publishing;
 @dynamic terminalCanChangeBlink;
 @dynamic desiredComposerRows;
@@ -326,6 +339,8 @@
 @dynamic wantsCommandChangeNotifications;
 @dynamic osc52;
 @dynamic sessionIsVisible;
+@dynamic smartCursorColor;
+@dynamic selectedTextKeepsItsColor;
 @dynamic audibleBell;
 @dynamic showBellIndicator;
 @dynamic flashBell;

@@ -18,7 +18,6 @@
 #import "iTermKeystroke.h"
 #import "iTermLSOF.h"
 #import "iTermNotificationController.h"
-#import "iTermPreferenceDidChangeNotification.h"
 #import "iTermPreferences.h"
 #import "iTermProfilePreferences.h"
 #import "iTermShortcut.h"
@@ -27,6 +26,7 @@
 #import "iTermTuple.h"
 #import "NSArray+iTerm.h"
 #import "NSData+iTerm.h"
+#import "NSDate+iTerm.h"
 #import "NSDictionary+iTerm.h"
 #import "NSFont+iTerm.h"
 #import "NSStringITerm.h"
@@ -141,6 +141,9 @@ static const NSTimeInterval kTmuxServerLocalityRetryWindow = 10;
     // The client size to set once the initial list-windows has told us the windows' sizes, or nil.
     // See -openWindowsOfSize:.
     NSValue *_deferredInitialClientSize;
+    // Whether pinning grows windows with split panes that are smaller than
+    // _deferredInitialClientSize to it. Windows with one pane always grow.
+    BOOL _deferredInitialClientSizeGrowsSplitWindows;
     // Backs the serverIsLocal property, which has a hand-written getter below.
     BOOL _serverIsLocal;
     // Whether the serverIsLocal lookup has ever produced an answer, as opposed to failing. See
@@ -228,6 +231,8 @@ static const NSTimeInterval kTmuxServerLocalityRetryWindow = 10;
     int _paneToActivateWhenCreated;
     iTermTmuxBufferSizeMonitor *_tmuxBufferMonitor;
     NSMutableDictionary<NSNumber *, NSValue *> *_windowSizes;  // window -> NSValue cell size
+    // Refuses size requests made in response to layout changes when they ping-pong.
+    iTermTmuxResizeOscillationGuard *_resizeOscillationGuard;
     // window id -> iTermTmuxPaneBorderStatus boxed as NSNumber. Absent means off. See issue 12925.
     // Refreshed from list-windows (attach, reconnect, and runtime relists). tmux sends no
     // notification when pane-border-status is toggled mid-session, so a change is not reflected
@@ -389,6 +394,7 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
                                                    object:nil];
 
         _windowSizes = [[NSMutableDictionary alloc] init];
+        _resizeOscillationGuard = [[iTermTmuxResizeOscillationGuard alloc] init];
         _paneBorderStatusByWindow = [[NSMutableDictionary alloc] init];
         _borderlessPanes = [[NSMutableSet alloc] init];
         _panesInLayouts = [[NSMutableSet alloc] init];
@@ -525,7 +531,7 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
 }
 
 - (NSString *)windowGUIDInAffinities:(NSSet<NSString *> *)affinities {
-    return [affinities.allObjects objectPassingTest:^BOOL(NSString *string, NSUInteger index, BOOL *stop) {
+    return [affinities.allObjects it_objectPassingTest:^BOOL(NSString *string, NSUInteger index, BOOL *stop) {
         return [string hasPrefix:@"pty-"];
     }];
 }
@@ -599,7 +605,7 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
     // the layout.
 
     DLog(@"adjustWindowSizeIfNeededForTabs: Tab's root splitter is oversize. Fit layout to windows");
-    [self fitLayoutToWindows];
+    [self fitLayoutToWindowsInResponseToLayoutChange:YES];
 }
 
 - (void)sessionChangedTo:(NSString *)newSessionName sessionId:(int)sessionid {
@@ -721,20 +727,29 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
 }
 
 // Sends the client size deferred by -openWindowsOfSize:, after giving every listed window (hidden
-// ones too) its current size for this client, so the client size only sizes windows made later.
+// ones too) a size of its own for this client, so the client size only sizes windows made later.
 // tmux recalculates window sizes after each refresh-client. Once this client has sized any window,
 // the windows it has not sized yet take its client size, which until now is tmux's default. So the
-// client size is first set to the largest window size, which can only grow a window and never
-// clamps a floating pane, then each window is pinned at its own size. Windows iTerm2 does not open
-// (hidden ones, for example) stay pinned, so they keep their size instead of following this client's.
-- (void)pinWindowSizesThenSetDeferredClientSizeForInitialListing:(TSVDocument *)doc {
+// client size is first set to the largest pinned size, which can only grow a window and never
+// clamps a floating pane, then each window is pinned. A window is pinned at the larger of its own
+// size and the client size in each dimension: shrinking it would clamp its floats, but a window
+// smaller than the profile (such as the 80x24 one tmux -CC new makes) grows to the profile's size,
+// as it did when the client size was sent before listing. Windows iTerm2 does not open (hidden
+// ones, for example) stay pinned, so they keep their size instead of following this client's.
+// Windows with split panes don't grow when the client size comes from the window that will hold
+// them as tabs. That size is measured from the window's frame, and a tab with split panes needs a
+// larger frame than a single pane of the same size, so growing to it would widen the window on
+// every attach.
+// Returns YES if any window grows, in which case the listing is stale.
+- (BOOL)pinWindowSizesThenSetDeferredClientSizeForInitialListing:(TSVDocument *)doc {
     if (!_deferredInitialClientSize) {
-        return;
+        return NO;
     }
     const NSSize clientSize = _deferredInitialClientSize.sizeValue;
     _deferredInitialClientSize = nil;
     NSMutableArray<iTermTuple<NSString *, NSValue *> *> *windowSizes = [NSMutableArray array];
     NSSize largest = NSZeroSize;
+    BOOL anyWindowGrows = NO;
     for (NSArray *record in doc.records) {
         const int wid = [self windowIdFromString:[doc valueInRecord:record forField:@"window_id"]];
         const NSSize size = NSMakeSize([[doc valueInRecord:record forField:@"window_width"] intValue],
@@ -742,10 +757,22 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
         if (wid < 0 || size.width < 1 || size.height < 1) {
             continue;
         }
-        largest.width = MAX(largest.width, size.width);
-        largest.height = MAX(largest.height, size.height);
+        NSString *const layout = [doc valueInRecord:record forField:@"window_layout"];
+        // Floating panes don't change the frame a tab needs, so only tiled panes count.
+        NSDictionary *const parseTree = [[TmuxLayoutParser sharedInstance] parsedLayoutFromString:layout];
+        const NSInteger tiledPanes = ((NSInteger)[[TmuxLayoutParser sharedInstance] windowPanesInParseTree:parseTree].count -
+                                      (NSInteger)[(NSArray *)parseTree[kLayoutDictFloatingPanesKey] count]);
+        const BOOL hasSplits = tiledPanes > 1;
+        const BOOL grow = _deferredInitialClientSizeGrowsSplitWindows || !hasSplits;
+        const NSSize pinnedSize = grow ? NSMakeSize(MAX(size.width, clientSize.width),
+                                                    MAX(size.height, clientSize.height)) : size;
+        if (!NSEqualSizes(pinnedSize, size)) {
+            anyWindowGrows = YES;
+        }
+        largest.width = MAX(largest.width, pinnedSize.width);
+        largest.height = MAX(largest.height, pinnedSize.height);
         [windowSizes addObject:[iTermTuple tupleWithObject:[NSString stringWithInt:wid]
-                                                 andObject:[NSValue valueWithSize:size]]];
+                                                 andObject:[NSValue valueWithSize:pinnedSize]]];
     }
     DLog(@"Pin window sizes %@ then set client size to %@", windowSizes, NSStringFromSize(clientSize));
     NSMutableArray<NSDictionary *> *commands = [NSMutableArray array];
@@ -763,6 +790,7 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
     }
     [commands addObject:setClientSize(clientSize)];
     [gateway_ sendCommandList:commands];
+    return anyWindowGrows;
 }
 
 // Windows that closed while this iTerm2 was not attached left entries behind. The next save
@@ -796,11 +824,18 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
     RLog(@"initialListWindowsResponse called");
     TSVDocument *doc = [response tsvDocumentWithFields:[self listWindowFields] workAroundTabBug:_shouldWorkAroundTabBug];
     if (!doc) {
-        RLog(@"Failed to parse %@", response);
+        RLog(@"Failed to parse %@", RLogRedact(response, [NSString stringWithFormat:@"[%@ characters]", @(response.length)]));
         [gateway_ abortWithErrorMessage:[NSString stringWithFormat:NSLocalizedStringWithDefaultValue(@"TmuxController.BadInitialListWindowsResponse", nil, [NSBundle mainBundle], @"Bad response for initial list windows request: %@", @"Error shown when tmux returns an unparseable response to the initial list-windows request; %@ is the raw response"), response]];
         return;
     }
-    [self pinWindowSizesThenSetDeferredClientSizeForInitialListing:doc];
+    if ([self pinWindowSizesThenSetDeferredClientSizeForInitialListing:doc]) {
+        // Notifications are off until the initial windows open, so the %layout-change for a window
+        // that grew is not seen. List again to open windows at their new sizes. The client size is
+        // no longer deferred, so the second listing is used as-is.
+        DLog(@"A window grew to the client size. List windows again.");
+        [self sendInitialListWindowsCommand];
+        return;
+    }
     [self forgetSavedTabStateOfWindowsNotInInitialListing:doc];
     NSMutableArray<NSArray *> *windowsToOpen = [NSMutableArray array];
     BOOL haveHidden = NO;
@@ -916,7 +951,13 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
 }
 
 - (void)openWindowsOfSize:(VT100GridSize)size {
-    DLog(@"openWindowsOfSize: %@", VT100GridSizeDescription(size));
+    const iTermOpenTmuxWindowsMode openWindowsMode = [iTermPreferences intForKey:kPreferenceKeyOpenTmuxWindowsIn];
+    [self openWindowsOfSize:size
+growingSplitWindowsToClientSize:openWindowsMode != kOpenTmuxWindowsAsNativeTabsInExistingWindow];
+}
+
+- (void)openWindowsOfSize:(VT100GridSize)size growingSplitWindowsToClientSize:(BOOL)growSplitWindows {
+    DLog(@"openWindowsOfSize: %@ growSplitWindows=%@", VT100GridSizeDescription(size), @(growSplitWindows));
 
     // There's a (hopefully) minor race condition here. When we initially connect to
     // a session we get its @iterm2_id. If one doesn't exist, it is assigned. This
@@ -945,7 +986,7 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
     // wait for the initial list-windows and pin each window at its current size first.
     const BOOL deferSetSize = [self canPinWindowSizes];
     _deferredInitialClientSize = deferSetSize ? [NSValue valueWithSize:NSMakeSize(size.width, size.height)] : nil;
-    NSString *listWindowsCommand = [NSString stringWithFormat:@"list-windows -F %@", [self listWindowsDetailedFormat]];
+    _deferredInitialClientSizeGrowsSplitWindows = growSplitWindows;
     NSString *listSessionsCommand = @"list-sessions -F \"#{session_id} #{session_name}\"";
     NSString *getAffinitiesCommand = [NSString stringWithFormat:@"show -v -q -t $%d @affinities", sessionId_];
     NSString *getPerWindowSettingsCommand = [NSString stringWithFormat:@"show -v -q -t $%d @per_window_settings", sessionId_];
@@ -1023,14 +1064,23 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
                                          responseSelector:@selector(listSessionsResponse:)
                                            responseObject:nil
                                                     flags:0],
-                           [gateway_ dictionaryForCommand:listWindowsCommand
-                                           responseTarget:self
-                                         responseSelector:@selector(initialListWindowsResponse:)
-                                           responseObject:nil
-                                                    flags:0] ];
+                           [self initialListWindowsCommand] ];
     [gateway_ sendCommandList:[commands filteredArrayUsingBlock:^BOOL(id anObject) {
         return ![anObject isKindOfClass:[NSNull class]];
     }]];
+}
+
+- (NSDictionary *)initialListWindowsCommand {
+    NSString *command = [NSString stringWithFormat:@"list-windows -F %@", [self listWindowsDetailedFormat]];
+    return [gateway_ dictionaryForCommand:command
+                           responseTarget:self
+                         responseSelector:@selector(initialListWindowsResponse:)
+                           responseObject:nil
+                                    flags:0];
+}
+
+- (void)sendInitialListWindowsCommand {
+    [gateway_ sendCommandList:@[ [self initialListWindowsCommand] ]];
 }
 
 // Returns the mutable set of session GUIDs we're attached to.
@@ -1178,6 +1228,12 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
         // Only a server that took the new-layouts flag sends JSON, and it has floating panes.
         RLog(@"tmux sends JSON layouts, so it supports floating panes");
         _supportsFloatingPanes = YES;
+        // These follow every window or every pane, which only a server with floating panes needs.
+        // They must never be made on an older server: before 3.7, tmux checks an every-window or
+        // every-pane subscription with no session when a detaching client is between leaving its
+        // session and closing its connection, and the server crashes. Any server that sends JSON
+        // layouts checks for that.
+        [gateway_ subscribeToWindowLayouts];
         [self subscribeToPaneBorderLines];
     }
     NSMutableDictionary *parseTree = [[TmuxLayoutParser sharedInstance] parsedLayoutFromString:layout];
@@ -1541,6 +1597,7 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
     if (term.closing) {
         return;
     }
+    [_resizeOscillationGuard reset];
     if (_variableWindowSize) {
         [self variableSizeWindowDidResize:term];
         return;
@@ -1589,11 +1646,20 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
 }
 
 - (void)fitLayoutToWindows {
+    [self fitLayoutToWindowsInResponseToLayoutChange:NO];
+}
+
+// A size requested in response to a layout change can provoke another layout change. Those go
+// through the oscillation guard so that iTerm2 and tmux can't resize each other forever.
+- (void)fitLayoutToWindowsInResponseToLayoutChange:(BOOL)inResponseToLayoutChange {
     if (!_windowStates.count) {
         return;
     }
+    if (!inResponseToLayoutChange) {
+        [_resizeOscillationGuard reset];
+    }
     if (_variableWindowSize) {
-        [self fitLayoutToVariableSizeWindows];
+        [self fitLayoutToVariableSizeWindowsInResponseToLayoutChange:inResponseToLayoutChange];
         return;
     }
     NSSize minSize = NSMakeSize(INFINITY, INFINITY);
@@ -1613,17 +1679,63 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
     if (NSEqualSizes(minSize, lastSize_)) {
         return;
     }
+    // The client size isn't per window. -1 is not a valid window ID.
+    if (inResponseToLayoutChange &&
+        ![_resizeOscillationGuard shouldRequestSize:minSize
+                                          forWindow:-1
+                                                now:[NSDate it_timeSinceBoot]]) {
+        [self retryFitAfterOscillationRefusal];
+        return;
+    }
     DLog(@"fitLayoutToWindows setting client size to %@", NSStringFromSize(minSize));
     [self setClientSize:minSize];
 }
 
-- (void)fitLayoutToVariableSizeWindows {
+// Once the guard's window has passed, ask again for the sizes the windows want.
+- (void)retryFitAfterOscillationRefusal {
+    if (![_resizeOscillationGuard shouldRetryAfterRefusal]) {
+        DLog(@"Not scheduling another fit after a resize refusal: already retried");
+        return;
+    }
+    DLog(@"Will fit tmux windows again after a resize refusal");
+    __weak __typeof(self) weakSelf = self;
+    // A little past the interval so the guard's history has expired.
+    const NSTimeInterval delay = _resizeOscillationGuard.interval + 0.25;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf fitLayoutToWindowsAfterOscillationRefusal];
+    });
+}
+
+- (void)fitLayoutToWindowsAfterOscillationRefusal {
+    if (detached_ || !gateway_) {
+        DLog(@"Not fitting tmux windows after a resize refusal: detached");
+        return;
+    }
+    DLog(@"Fitting tmux windows after a resize refusal");
+    [self fitLayoutToWindowsInResponseToLayoutChange:YES];
+}
+
+- (void)fitLayoutToVariableSizeWindowsInResponseToLayoutChange:(BOOL)inResponseToLayoutChange {
+    const NSTimeInterval now = [NSDate it_timeSinceBoot];
+    __block BOOL refused = NO;
     [self setWindowSizes:[_windowStates.allKeys mapWithBlock:^iTermTuple<NSString *, NSValue *> *(NSNumber *windowNumber) {
         iTermTmuxWindowState *state = _windowStates[windowNumber];
         PTYTab *tab = state.tab;
+        NSValue *sizeValue = [NSValue valueWithSize:tab.tmuxSize];
+        if (inResponseToLayoutChange &&
+            ![_windowSizes[windowNumber] isEqual:sizeValue] &&
+            ![_resizeOscillationGuard shouldRequestSize:sizeValue.sizeValue
+                                              forWindow:windowNumber.intValue
+                                                    now:now]) {
+            refused = YES;
+            return nil;
+        }
         return [iTermTuple tupleWithObject:[NSString stringWithInt:windowNumber.intValue]
-                                 andObject:[NSValue valueWithSize:tab.tmuxSize]];
+                                 andObject:sizeValue];
     }]];
+    if (refused) {
+        [self retryFitAfterOscillationRefusal];
+    }
 }
 
 - (void)setSize:(NSSize)size window:(int)window {
@@ -1813,14 +1925,13 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
 // Asks for JSON layouts, which include floating panes (tmux 3.8 and later). Before this, tmux leaves
 // floats out of the layouts it sends. tmux 3.2 and later ignore a flag they don't know, and older
 // versions fail the command, so it is sent tolerantly and layouts beginning with { are what show
-// it took effect. It must precede the first list-windows.
+// it took effect (see didLearnLayout:forWindow:). It must precede the first list-windows.
 - (void)enableNewLayouts {
     [gateway_ sendCommand:@"refresh-client -f new-layouts"
            responseTarget:nil
          responseSelector:nil
            responseObject:nil
                     flags:kTmuxGatewayCommandShouldTolerateErrors];
-    [gateway_ subscribeToWindowLayouts];
 }
 
 - (void)didPausePane:(int)wp {
@@ -2218,7 +2329,7 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
         }
     } else {
         RLog(@"Tmux server identity reply was unusable (%@); pane lookups for this server will not match.",
-             response);
+             RLogRedact(response, [NSString stringWithFormat:@"[%@ characters]", @(response.length)]));
     }
     // Socket path to DLog only: it reflects whatever `tmux -S` was given, often under $HOME and
     // sometimes carrying a user or project name, and the retrospective ring ships in
@@ -3154,8 +3265,16 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
                     flags:kTmuxGatewayCommandShouldTolerateErrors];
 }
 
-- (NSString *)stringByEscapingBackslashesAndRemovingNewlines:(NSString *)name {
-    return [[name stringByReplacingOccurrencesOfString:@"\n" withString:@" "] stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"];
+// Returns a quoted argument for a command that sets a name or title to exactly `name`.
+- (NSString *)quotedNameArgument:(NSString *)name {
+    // tmux 2.7 began expanding formats in names. If the version is not known assume it does, since
+    // a doubled # is harmless but running a command is not. Versions before 2.4 do not report their
+    // version, and neither do some later ones, so a minimum below 2.4 is only a lower bound.
+    const BOOL versionIsKnown = [self versionAtLeastDecimalNumberWithString:@"2.4"];
+    const BOOL expandsFormats = (!versionIsKnown ||
+                                 [self versionAtLeastDecimalNumberWithString:@"2.7"]);
+    NSString *literal = expandsFormats ? [name stringByEscapingTmuxFormats] : name;
+    return [NSString stringWithFormat:@"'%@'", [literal stringByEscapingForTmuxSingleQuotes] ?: @""];
 }
 
 - (void)setWindowTitleOverride:(NSString *)title
@@ -3169,12 +3288,12 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
                     toName:(NSString *)newName {
     NSString *theCommand;
     if (sessionNumber) {
-        theCommand = [NSString stringWithFormat:@"rename-window -t \"$%d:@%d\" \"%@\"",
+        theCommand = [NSString stringWithFormat:@"rename-window -t \"$%d:@%d\" %@",
                       sessionNumber.intValue,
                       windowId,
-                      [self stringByEscapingBackslashesAndRemovingNewlines:newName]];
+                      [self quotedNameArgument:newName]];
     } else {
-        theCommand = [NSString stringWithFormat:@"rename-window -t @%d \"%@\"", windowId, [self stringByEscapingBackslashesAndRemovingNewlines:newName]];
+        theCommand = [NSString stringWithFormat:@"rename-window -t @%d %@", windowId, [self quotedNameArgument:newName]];
     }
     [gateway_ sendCommand:theCommand
            responseTarget:nil
@@ -3193,8 +3312,8 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
     if (![self canRenamePane]) {
         return;
     }
-    NSString *theCommand = [NSString stringWithFormat:@"select-pane -t %%%d -T \"%@\"",
-                            windowPane, [self stringByEscapingBackslashesAndRemovingNewlines:newTitle]];
+    NSString *theCommand = [NSString stringWithFormat:@"select-pane -t %%%d -T %@",
+                            windowPane, [self quotedNameArgument:newTitle]];
     [gateway_ sendCommand:theCommand
            responseTarget:nil
          responseSelector:nil];
@@ -3374,7 +3493,7 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
         wids = [NSMutableArray array];
         _buriedWindows[terminalGUID] = wids;
     }
-    if (![wids objectPassingTest:^BOOL(iTermTuple<NSNumber *,NSNumber *> *element, NSUInteger index, BOOL *stop) {
+    if (![wids it_objectPassingTest:^BOOL(iTermTuple<NSNumber *,NSNumber *> *element, NSUInteger index, BOOL *stop) {
         return [element.firstObject isEqual:@(wid)];
     }]) {
         [wids addObject:[iTermTuple tupleWithObject:@(wid) andObject:@(tabIndex)]];
@@ -3527,9 +3646,9 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
 
 - (void)renameSessionNumber:(int)sessionNumber
                          to:(NSString *)newName {
-    NSString *renameCommand = [NSString stringWithFormat:@"rename-session -t \"$%d\" \"%@\"",
+    NSString *renameCommand = [NSString stringWithFormat:@"rename-session -t \"$%d\" %@",
                                sessionNumber,
-                               [newName stringByEscapingQuotes]];
+                               [self quotedNameArgument:newName]];
     [gateway_ sendCommand:renameCommand responseTarget:nil responseSelector:nil];
 }
 
@@ -3545,8 +3664,8 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
 
 - (void)addSessionWithName:(NSString *)sessionName
 {
-    NSString *attachCommand = [NSString stringWithFormat:@"new-session -s \"%@\"",
-                               [sessionName stringByEscapingQuotes]];
+    NSString *attachCommand = [NSString stringWithFormat:@"new-session -s %@",
+                               [self quotedNameArgument:sessionName]];
     [gateway_ sendCommand:attachCommand
            responseTarget:nil
          responseSelector:nil];
@@ -3729,7 +3848,9 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
     NSString *command = [NSString stringWithFormat:@"set -t $%d @affinities \"%@\"",
                          sessionId_, [self encodedString:[arg stringByEscapingQuotes]
                                                   prefix:iTermTmuxControllerEncodingPrefixAffinities]];
-    if ([command isEqualToString:lastSaveAffinityCommand_]) {
+    // lastSaveAffinityCommand_ is nil before the first save. -isEqualToString: is declared nonnull and
+    // returns NO for nil.
+    if (lastSaveAffinityCommand_ && [command isEqualToString:lastSaveAffinityCommand_]) {
         return;
     }
     [self setAffinitiesFromString:arg];
@@ -3751,7 +3872,9 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
     NSString *command = [NSString stringWithFormat:@"set -t $%d @buried_indexes \"%@\"",
                          sessionId_, [self encodedString:[arg stringByEscapingQuotes]
                                                   prefix:iTermTmuxControllerEncodingPrefixBuriedIndexes]];
-    if ([command isEqualToString:_lastSaveBuriedIndexesCommand]) {
+    // _lastSaveBuriedIndexesCommand is nil before the first save. -isEqualToString: is declared nonnull and
+    // returns NO for nil.
+    if (_lastSaveBuriedIndexesCommand && [command isEqualToString:_lastSaveBuriedIndexesCommand]) {
         return;
     }
     _lastSaveBuriedIndexesCommand = command;
@@ -3810,7 +3933,9 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
     NSString *command = [NSString stringWithFormat:@"set -t $%d @per_tab_settings \"%@\"",
                          sessionId_,
                          [self encodedString:arg prefix:iTermTmuxControllerEncodingPrefixPerTabSettings]];
-    if ([command isEqualToString:_lastSavePerTabSettingsCommand]) {
+    // _lastSavePerTabSettingsCommand is nil before the first save. -isEqualToString: is declared nonnull and
+    // returns NO for nil.
+    if (_lastSavePerTabSettingsCommand && [command isEqualToString:_lastSavePerTabSettingsCommand]) {
         return;
     }
     _lastSavePerTabSettingsCommand = command;
@@ -3893,7 +4018,9 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
     NSString *command = [NSString stringWithFormat:@"set -t $%d @tab_groups \"%@\"",
                          sessionId_,
                          [self encodedString:arg prefix:iTermTmuxControllerEncodingPrefixTabGroups]];
-    if ([command isEqualToString:_lastSaveTabGroupsCommand]) {
+    // _lastSaveTabGroupsCommand is nil before the first save. -isEqualToString: is declared nonnull and
+    // returns NO for nil.
+    if (_lastSaveTabGroupsCommand && [command isEqualToString:_lastSaveTabGroupsCommand]) {
         return;
     }
     _lastSaveTabGroupsCommand = command;
@@ -3907,7 +4034,9 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
     NSString *command = [NSString stringWithFormat:@"set -t $%d @tab_group_parents \"%@\"",
                          sessionId_,
                          [self encodedString:arg prefix:iTermTmuxControllerEncodingPrefixTabGroupParents]];
-    if ([command isEqualToString:_lastSaveTabGroupParentsCommand]) {
+    // _lastSaveTabGroupParentsCommand is nil before the first save. -isEqualToString: is declared nonnull and
+    // returns NO for nil.
+    if (_lastSaveTabGroupParentsCommand && [command isEqualToString:_lastSaveTabGroupParentsCommand]) {
         return;
     }
     _lastSaveTabGroupParentsCommand = command;
@@ -3997,7 +4126,9 @@ static NSDictionary *iTermTmuxControllerDefaultFontOverridesFromProfile(Profile 
     NSString *command = [NSString stringWithFormat:@"set -t $%d @per_window_settings \"%@\"",
                          sessionId_,
                          [self encodedString:arg prefix:iTermTmuxControllerEncodingPrefixPerWindowSettings]];
-    if ([command isEqualToString:_lastSavePerWindowSettingsCommand]) {
+    // _lastSavePerWindowSettingsCommand is nil before the first save. -isEqualToString: is declared nonnull and
+    // returns NO for nil.
+    if (_lastSavePerWindowSettingsCommand && [command isEqualToString:_lastSavePerWindowSettingsCommand]) {
         return;
     }
     _lastSavePerWindowSettingsCommand = command;
@@ -4227,7 +4358,7 @@ static NSString *iTermTmuxRelativeFlags(int columns, int rows, NSString *right, 
     }
     NSString *paneID = [response stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (![paneID hasPrefix:@"%"]) {
-        RLog(@"new-pane failed: %@", response);
+        RLog(@"new-pane failed: %@", RLogRedact(response, [NSString stringWithFormat:@"[%@ characters]", @(response.length)]));
         completion(nil);
         return;
     }
@@ -4283,6 +4414,8 @@ static NSString *iTermTmuxRelativeFlags(int columns, int rows, NSString *right, 
         DLog(@"Not toggling zoom for pane %%%d because detached", pane);
         return;
     }
+    // Zooming changes which size fits, so the sizes requested next aren't a ping-pong.
+    [_resizeOscillationGuard reset];
     NSArray *commands = @[ [gateway_ dictionaryForCommand:[NSString stringWithFormat:@"resize-pane -Z -t \"%%%d\"", pane]
                                            responseTarget:nil
                                          responseSelector:NULL
@@ -4596,7 +4729,7 @@ static NSString *iTermTmuxRelativeFlags(int columns, int rows, NSString *right, 
             if (!sstuple) {
                 return nil;
             }
-            if (!sstuple.firstObject.isNumeric || !sstuple.secondObject.isNumeric) {
+            if (!sstuple.firstObject.it_isNumeric || !sstuple.secondObject.it_isNumeric) {
                 return nil;
             }
             return [iTermTuple tupleWithObject:@([sstuple.firstObject intValue])
@@ -4714,9 +4847,9 @@ static NSString *iTermTmuxRelativeFlags(int columns, int rows, NSString *right, 
                          equalToValue:exemplar];
                 _windowOpenerOptions[widString] = flags;
             }
-            if (widString.isNumeric && [hiddenWindows_ containsObject:@(widString.intValue)]) {
+            if (widString.it_isNumeric && [hiddenWindows_ containsObject:@(widString.intValue)]) {
                 NSString *terminalGUID = [[siblings filteredArrayUsingBlock:^BOOL(NSString *candidate) {
-                    return !candidate.isNumeric && ![candidate hasSuffix:@"_ph"];
+                    return !candidate.it_isNumeric && ![candidate hasSuffix:@"_ph"];
                 }] firstObject];
                 if (terminalGUID) {
                     [self setWindowID:widString.intValue buriedFromTerminalGUID:terminalGUID tabIndex:-1];
@@ -4952,7 +5085,7 @@ static NSString *iTermTmuxRelativeFlags(int columns, int rows, NSString *right, 
         }
     } else {
         // A nil response means new-window failed.
-        RLog(@"Response to new-window doesn't look like a window id: \"%@\"", responseStr);
+        RLog(@"Response to new-window doesn't look like a window id: \"%@\"", RLogRedact(responseStr, [NSString stringWithFormat:@"[%@ characters]", @(responseStr.length)]));
         void (^completion)(int) = tuple.secondObject;
         if (completion) {
             completion(-1);
@@ -5235,11 +5368,16 @@ static NSString *iTermTmuxRelativeFlags(int columns, int rows, NSString *right, 
 }
 
 - (void)copyBufferToLocalPasteboard:(NSString *)bufferName {
+    // Tolerates errors because the buffer may have been deleted by the time tmux gets this, as with
+    // “tmux set-buffer text \; paste-buffer -d”.
     [gateway_ sendCommand:[NSString stringWithFormat:@"show-buffer -b %@", bufferName]
            responseTarget:self
-         responseSelector:@selector(handleShowBuffer:)];
+         responseSelector:@selector(handleShowBuffer:)
+           responseObject:nil
+                    flags:kTmuxGatewayCommandShouldTolerateErrors];
 }
 
+// content is nil if the buffer no longer exists. The clipboard is left alone then.
 - (void)handleShowBuffer:(NSString *)content {
     if ([content length]) {
         NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];

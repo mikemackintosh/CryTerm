@@ -9,7 +9,6 @@
 
 #import "iTerm2SharedARC-Swift.h"
 #import "iTermActionsModel.h"
-#import "iTermCompetentTableRowView.h"
 #import "iTermEditKeyActionWindowController.h"
 #import "iTermPreferencesBaseViewController.h"
 #import "iTermWarning.h"
@@ -46,7 +45,7 @@ static NSString *const iTermActionsEditingPasteboardType = @"com.googlecode.iter
     NSArray<iTermAction *> *_actions;
 }
 
-- (void)defineControlsInContainer:(iTermPreferencesBaseViewController *)container
+- (void)defineControlsInContainer:(nullable iTermPreferencesBaseViewController *)container
                     containerView:(NSView *)containerView {
     [containerView addSubview:self.view];
     containerView.autoresizesSubviews = YES;

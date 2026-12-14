@@ -342,7 +342,7 @@ static NSDictionary *gGlobalKeyMapping;
 
 #pragma mark - High-Level APIs
 
-+ (iTermKeystroke *)keystrokeForMappingReferencingProfileWithGuid:(NSString *)guid
++ (iTermKeystroke * _Nullable)keystrokeForMappingReferencingProfileWithGuid:(NSString *)guid
                                                         inProfile:(Profile *)profile {
     __block iTermKeystroke *result = nil;
     NSDictionary *keyboardMap = profile[KEY_KEYBOARD_MAP];
@@ -384,7 +384,7 @@ static NSDictionary *gGlobalKeyMapping;
                 }
                 [self removeMappingAtIndex:i fromProfile:mutableProfile];
             } else {
-                XLog(@"Profile with guid %@ has key mapping referencing guid %@ with keystroke %@ but I can't find it in sorted keys",
+                RLog(@"Profile with guid %@ has key mapping referencing guid %@ with keystroke %@ but I can't find it in sorted keys",
                      profile[KEY_GUID],
                      guid,
                      keystrokeToRemove);

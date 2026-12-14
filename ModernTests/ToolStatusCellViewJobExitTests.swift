@@ -53,19 +53,32 @@ final class ToolStatusCellViewJobExitTests: XCTestCase, iTermObject {
         }
     }
 
+    // Runs the main run loop until `condition` holds, checking it after
+    // every pass, and returns whether it held within `timeout` seconds.
+    // XCTNSPredicateExpectation checks its predicate only about once a
+    // second, which made each wait cost up to a second after the update
+    // had already happened.
+    private func spinMainRunLoop(timeout: TimeInterval, until condition: () -> Bool) -> Bool {
+        let deadline = Date(timeIntervalSinceNow: timeout)
+        while !condition() {
+            if Date() >= deadline {
+                return false
+            }
+            RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+        }
+        return true
+    }
+
     // The predicate is the update itself, not a delay; the timeout only
     // bounds a failure.
     private func waitUntil(_ cell: ToolStatusCellView,
                            shows value: String,
                            file: StaticString = #filePath,
                            line: UInt = #line) {
-        let expectation = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in cell.nameLabel.stringValue == value },
-            object: nil)
-        let result = XCTWaiter().wait(for: [expectation], timeout: 10)
-        XCTAssertEqual(result, .completed,
-                       "Row shows “\(cell.nameLabel.stringValue)”, expected “\(value)”",
-                       file: file, line: line)
+        let held = spinMainRunLoop(timeout: 10) { cell.nameLabel.stringValue == value }
+        XCTAssertTrue(held,
+                      "Row shows “\(cell.nameLabel.stringValue)”, expected “\(value)”",
+                      file: file, line: line)
     }
 
     // Waits for the label's evaluator to observe the session's “name”
@@ -74,15 +87,12 @@ final class ToolStatusCellViewJobExitTests: XCTestCase, iTermObject {
     private func waitUntilObservingName(_ cell: ToolStatusCellView,
                                         file: StaticString = #filePath,
                                         line: UInt = #line) {
-        let expectation = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in
-                (cell.nameLabel.swiftyString?.refs ?? []).contains { $0.path == iTermVariableKeySessionName }
-            },
-            object: nil)
-        let result = XCTWaiter().wait(for: [expectation], timeout: 10)
-        XCTAssertEqual(result, .completed,
-                       "Label observes only \((cell.nameLabel.swiftyString?.refs ?? []).map(\.path))",
-                       file: file, line: line)
+        let held = spinMainRunLoop(timeout: 10) {
+            (cell.nameLabel.swiftyString?.refs ?? []).contains { $0.path == iTermVariableKeySessionName }
+        }
+        XCTAssertTrue(held,
+                      "Label observes only \((cell.nameLabel.swiftyString?.refs ?? []).map(\.path))",
+                      file: file, line: line)
     }
 
     // The status changes while “sleep” runs, which configures the row.
@@ -115,5 +125,55 @@ final class ToolStatusCellViewJobExitTests: XCTestCase, iTermObject {
 
         scope.setValue("-zsh", forVariableNamed: iTermVariableKeySessionName)
         waitUntil(cell, shows: "-zsh")
+    }
+    // A measuring cell shows the current name without building an
+    // evaluator, so measuring each row doesn't tear one down and build
+    // another.
+    func test_measuringConfigureSetsNameWithoutEvaluator() {
+        let cell = ToolStatusCellView(frame: NSRect(x: 0, y: 0, width: 200, height: 44))
+        let first = makeSessionScope(id: "s1", name: "vim")
+        cell.configure(scope: first, dotImage: nil, peerLabel: nil, shortcut: nil,
+                       statusText: "Working", statusColor: nil, detail: nil,
+                       armed: false, liveName: false)
+        XCTAssertEqual(cell.nameLabel.stringValue, "vim")
+        XCTAssertNil(cell.nameLabel.swiftyString)
+
+        let second = makeSessionScope(id: "s2", name: "make")
+        cell.configure(scope: second, dotImage: nil, peerLabel: nil, shortcut: nil,
+                       statusText: "Working", statusColor: nil, detail: nil,
+                       armed: false, liveName: false)
+        XCTAssertEqual(cell.nameLabel.stringValue, "make")
+        XCTAssertNil(cell.nameLabel.swiftyString)
+    }
+
+    // A cell that was live and is then used for measuring stops following
+    // its old session, so a later rename can't overwrite the measured name.
+    func test_measuringConfigureDropsPreviousEvaluator() {
+        let cell = ToolStatusCellView(frame: NSRect(x: 0, y: 0, width: 200, height: 44))
+        let live = makeSessionScope(id: "s1", name: "vim")
+        configure(cell, scope: live, status: "Working")
+        XCTAssertNotNil(cell.nameLabel.swiftyString)
+
+        let measured = makeSessionScope(id: "s2", name: "make")
+        cell.configure(scope: measured, dotImage: nil, peerLabel: nil, shortcut: nil,
+                       statusText: "Working", statusColor: nil, detail: nil,
+                       armed: false, liveName: false)
+        XCTAssertNil(cell.nameLabel.swiftyString)
+        XCTAssertEqual(cell.nameLabel.stringValue, "make")
+    }
+
+    // Matches session_name(): the profile name stands in when the session
+    // has no name.
+    func test_sessionNameFallsBackToProfileName() {
+        let scope = iTermVariableScope()
+        let variables = iTermVariables(context: [.session], owner: self)
+        scope.add(variables, toScopeNamed: nil)
+        scopes.append(scope)
+        frames.append(variables)
+        XCTAssertEqual(SessionNameBuiltInFunction.sessionName(in: scope), "Untitled")
+        scope.setValue("Default", forVariableNamed: iTermVariableKeySessionProfileName)
+        XCTAssertEqual(SessionNameBuiltInFunction.sessionName(in: scope), "Default")
+        scope.setValue("vim", forVariableNamed: iTermVariableKeySessionName)
+        XCTAssertEqual(SessionNameBuiltInFunction.sessionName(in: scope), "vim")
     }
 }

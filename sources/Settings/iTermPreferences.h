@@ -36,6 +36,14 @@ typedef NS_ENUM(int, iTermPreferencesTabStyle) {
     TAB_STYLE_COMPACT = 6  // automatic + compact windows. This should be like automatic, except it has a side-effect of changing normal windows to compact.
 };
 
+// What inactive panes and background windows fade toward when dimmed.
+typedef NS_ENUM(NSUInteger, iTermDimmingTint) {
+    iTermDimmingTintGray,   // Classic: wash out toward neutral gray.
+    iTermDimmingTintBlack,  // Like a translucent black shade.
+    iTermDimmingTintWhite,  // Like a translucent white shade.
+    iTermDimmingTintTransparent  // Colors are left alone; the pane becomes see-through instead.
+};
+
 typedef NS_ENUM(NSUInteger, iTermStatusBarPosition) {
     iTermStatusBarPositionTop,
     iTermStatusBarPositionBottom
@@ -304,6 +312,7 @@ extern NSString *const kPreferenceKeyScrollableSideTabBar;
 extern NSString *const kPreferenceKeyShowWindowNumber;
 extern NSString *const kPreferenceKeyDimOnlyText;
 extern NSString *const kPreferenceKeyDimmingAmount;
+extern NSString *const kPreferenceKeyDimmingTint;  // iTermDimmingTint
 extern NSString *const kPreferenceKeyDimInactiveSplitPanes;
 extern NSString *const kPreferenceKeyShowWindowBorder;
 extern NSString *const kPreferenceKeyHideScrollbar;
@@ -354,6 +363,12 @@ extern NSString *const kPreferenceKeyLanguageAgnosticKeyBindings;
 
 // Pointer
 extern NSString *const kPreferenceKeyCmdClickOpensURLs;
+extern NSString *const kPreferenceKeyQuickLookUsesBrowserEngine;  // BOOL
+extern NSString *const kPreferenceKeyQuickLookHoverMode;  // iTermQuickLookHoverMode (int)
+extern NSString *const kPreferenceKeyQuickLookHoverDelay;  // double, seconds
+extern NSString *const kPreferenceKeyQuickLookHoverAutoCloseDelay;  // double, seconds
+extern NSString *const kPreferenceKeyQuickLookHoverDomainAllowlist;  // array of strings, one domain each
+extern NSString *const kPreferenceKeyQuickLookHoverIncludesPlainTextURLs;  // BOOL: hover also previews URLs that aren't OSC 8 hyperlinks
 extern NSString *const kPreferenceKeyControlLeftClickBypassesContextMenu;
 extern NSString *const kPreferenceKeyRightClickClickBypassesContextMenu;
 extern NSString *const kPreferenceKeyOptionClickMovesCursor;
@@ -431,6 +446,9 @@ extern NSString *const iTermDefaultAIPrompt;
 + (NSString *)appVersionBeforeThisLaunch;
 + (NSSet<NSString *> *)allAppVersionsUsedOnThisMachine;
 
+// Every global setting's key and its default value.
++ (NSDictionary<NSString *, id> *)defaultValueMap;
+
 + (void)setObject:(id)object forKey:(NSString *)key;
 + (NSObject *)objectForKey:(NSString *)key;
 
@@ -495,5 +513,10 @@ extern NSString *const iTermDefaultAIPrompt;
 + (int)topBottomMargins;
 + (BOOL)perPaneBackgroundImage;
 + (double)splitPaneDimmingAmount;
++ (int)dimmingTint;
+// Gray level implied by kPreferenceKeyDimmingTint: 0.5 for gray, 0 for black, 1 for white.
++ (double)dimmingGrayLevel;
+// YES when dimming makes panes see-through instead of changing their colors.
++ (BOOL)dimmingIsTransparent;
 + (BOOL)dimBackgroundWindows;
 @end

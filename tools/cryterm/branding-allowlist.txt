@@ -40,7 +40,6 @@ line plists/release-iTerm2.plist	<string>iTerm2.icns</string>
 line plists/release-iTerm2.plist	<string>iTerm2.sdef</string>
 
 # The second half of “iTerm2 Buddy”, split across two literals.
-line sources/Companion/CompanionPairingController.swift	warning.title = "This version of CryTerm is too old to connect to the iTerm2 "
 
 # Protocol strings: programs and scripts look for these exact values.
 line sources/PTYSession/PTYSession.m	env[@"LC_TERMINAL"] = @"iTerm2";

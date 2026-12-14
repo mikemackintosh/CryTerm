@@ -164,7 +164,7 @@ extern NSString *const iTermPreferencesDidToggleIndicateNonDefaultValues;
 
 - (BOOL)keyHasDefaultValue:(NSString *)key;
 - (BOOL)defaultValueForKey:(NSString *)key isCompatibleWithType:(PreferenceInfoType)type;
-- (id)defaultValueForKey:(NSString *)key;
+- (nullable id)defaultValueForKey:(NSString *)key;
 
 - (void)setObject:(NSObject * _Nullable)object forKey:(NSString *)key;
 - (NSObject * _Nullable)objectForKey:(NSString *)key;
@@ -201,6 +201,8 @@ extern NSString *const iTermPreferencesDidToggleIndicateNonDefaultValues;
 - (void)updateNonDefaultIndicatorVisibleForInfo:(PreferenceInfo *)info;
 - (void)updateNonDefaultIndicators;
 - (NSArray<iTermSetting *> *)allSettingsWithPathComponents:(NSArray<NSString *> *)pathComponents;
+// The view a search document (from searchableViewControllerDocuments) is for.
+- (NSView * _Nullable)viewForSearchDocumentWithIdentifier:(NSString *)identifier;
 - (BOOL)hasControlWithKey:(NSString *)key;
 - (BOOL)tryToggleControlWithKey:(NSString *)key;
 - (void)didDefineControl:(NSView *)control key:(NSString *)key;

@@ -30,7 +30,6 @@ extern NSString *const kScreenStateKey;
 extern NSString *const kScreenStateTabStopsKey;
 extern NSString *const kScreenStateTerminalKey;
 extern NSString *const kScreenStateLineDrawingModeKey;
-extern NSString *const kScreenStateNonCurrentGridKey;
 extern NSString *const kScreenStateCurrentGridIsPrimaryKey;
 extern NSString *const kScreenStateIntervalTreeKey;
 extern NSString *const kScreenStateSavedIntervalTreeKey;
@@ -53,6 +52,7 @@ extern NSString *const kScreenStateProgressKey;
 extern NSString *const kScreenStateOpenAidStackKey;
 
 @class IntervalTree;
+@class iTermKittyLineSet;
 @class iTermMutableArrayOfWeakObjects;
 @class iTermOrderEnforcer;
 @class iTermResilientCoordinateRange;
@@ -199,6 +199,10 @@ extern NSString *const kScreenStateOpenAidStackKey;
 @property (nonatomic, readonly, copy) NSDictionary<NSString *, NSNumber *> *blockStartAbsLine;
 @property (nonatomic, readonly) NSInteger blocksGeneration;
 @property (nonatomic, readonly, copy) NSArray<iTermKittyImageDraw *> *kittyImageDraws;
+// The scrollback lines whose kitty Unicode placeholders name the images of the screen not in
+// use, or nil when there is no alternate screen or the screen not in use has no virtual
+// placement.
+@property (nonatomic, readonly, nullable) iTermKittyLineSet *kittyPlaceholderLinesOfHiddenScreen;
 @property (nonatomic, readonly) VT100ScreenProgress progress;
 // OSC 133 aid stack — readonly view for the encoder. See VT100ScreenMutableState's
 // openAidStack for the full invariant.
@@ -256,6 +260,7 @@ extern NSString *const kScreenStateOpenAidStackKey;
 @property (nonatomic, readwrite, copy) NSMutableDictionary<NSString *, NSNumber *> *blockStartAbsLine;
 @property (nonatomic, readwrite) NSInteger blocksGeneration;
 @property (nonatomic, copy, readwrite) NSArray<iTermKittyImageDraw *> *kittyImageDraws;
+@property (nonatomic, strong, readwrite, nullable) iTermKittyLineSet *kittyPlaceholderLinesOfHiddenScreen;
 @property (nonatomic, readwrite) VT100ScreenProgress progress;
 
 @end
@@ -284,7 +289,9 @@ extern NSString *const kScreenStateOpenAidStackKey;
 @property (nonatomic, readonly) NSString *mainThreadPoolGuid;
 
 - (instancetype)init NS_UNAVAILABLE;
-- (void)mergeFrom:(VT100ScreenMutableState *)source;
+// Returns whether anything that is drawn may have changed: the line buffer,
+// a grid line, or the terminal state.
+- (BOOL)mergeFrom:(VT100ScreenMutableState *)source;
 
 #pragma mark - Grid
 
@@ -306,7 +313,7 @@ extern NSString *const kScreenStateOpenAidStackKey;
 @property (nonatomic, readonly) int numberOfLines;
 
 - (iTermImmutableMetadata)metadataOnLine:(int)lineNumber;
-- (iTermBidiDisplayInfo *)bidiInfoForLine:(int)line;
+- (nullable iTermBidiDisplayInfo *)bidiInfoForLine:(int)line;
 
 // Like getLineAtIndex:withBuffer:, but uses dedicated storage for the result.
 // This function is dangerous! It writes to an internal buffer and returns a
@@ -343,8 +350,8 @@ extern NSString *const kScreenStateOpenAidStackKey;
 - (__kindof id<IntervalTreeImmutableObject> _Nullable)objectOnOrBeforeLine:(int)line ofClass:(Class)cls;
 - (NSArray<id<IntervalTreeImmutableObject>> *)objectsOnLine:(int)line ofClass:(Class)cls;
 - (NSArray<iTermTerminalButtonPlace *> *)buttonsInRange:(VT100GridRange)range;
-- (VT100GridCoordRange)rangeOfBlockWithID:(NSString *)blockID;
-- (id<iTermBlockMarkReading> _Nullable)blockMarkWithID:(NSString *)blockID;
+- (VT100GridCoordRange)rangeOfBlockWithID:(nullable NSString *)blockID;
+- (id<iTermBlockMarkReading> _Nullable)blockMarkWithID:(nullable NSString *)blockID;
 // The block marks on absolute line `y`, by block ID, each covering the one line.
 - (NSDictionary<NSString *, iTermRange *> * _Nullable)blockMarkDictionaryOnLine:(long long)y;
 - (BOOL)haveFoldsInRange:(NSRange)absLineRange;

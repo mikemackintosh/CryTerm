@@ -84,9 +84,13 @@ NSString *const iTermPythonRuntimeDownloaderDidInstallRuntimeNotification = @"iT
     } else {
         bestVersion = [iTermPythonRuntimeDownloader bestPythonVersionAt:path];
     }
-    if ([[NSFileManager defaultManager] fileExistsAtPath:[path stringByAppendingPathComponent:bestVersion]]) {
+    // bestVersion is nil when no version is found. -stringByAppendingPathComponent: is
+    // declared nonnull; for nil it returns the same string as for @"" (the receiver,
+    // standardized), so the versions directory itself is tested and named below.
+    NSString *const versionComponent = bestVersion ?: @"";
+    if ([[NSFileManager defaultManager] fileExistsAtPath:[path stringByAppendingPathComponent:versionComponent]]) {
         NSString *result = [root stringByAppendingPathComponent:@"versions"];
-        result = [result stringByAppendingPathComponent:bestVersion];
+        result = [result stringByAppendingPathComponent:versionComponent];
         result = [result stringByAppendingPathComponent:@"bin"];
         result = [result stringByAppendingPathComponent:name];
         return result;
@@ -530,7 +534,7 @@ NSString *const iTermPythonRuntimeDownloaderDidInstallRuntimeNotification = @"iT
         NSString *file = url.path.lastPathComponent;
         NSArray<NSString *> *parts = [file componentsSeparatedByString:@"."];
         const BOOL allNumeric = [parts allWithBlock:^BOOL(NSString *anObject) {
-            return [anObject isNumeric];
+            return [anObject it_isNumeric];
         }];
         if (allNumeric) {
             [result addObject:file];
@@ -871,7 +875,7 @@ static NSArray<NSString *> *iTermConvertThreePartVersionNumbersToTwoPart(NSArray
                                                         attributes:nil
                                                              error:&error];
         if (!ok) {
-            XLog(@"Failed to create %@: %@", container, error);
+            RLog(@"Failed to create %@: %@", RLogRedact(container, @"[path]"), error);
         }
 
         DLog(@"Will create hard links at %@ to %@", source, destination);
@@ -881,7 +885,7 @@ static NSArray<NSString *> *iTermConvertThreePartVersionNumbersToTwoPart(NSArray
         DLog(@"Done creating hard links. error=%@", error);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!ok) {
-                XLog(@"Failed to link %@ to %@: %@", source, destination, error);
+                RLog(@"Failed to link %@ to %@: %@", RLogRedact(source, @"[path]"), RLogRedact(destination, @"[path]"), error);
                 completion([iTermPythonRuntimeDownloader errorWithCode:iTermInstallPythonStatusGeneralFailure
                                                                 reason:[NSString stringWithFormat:@"Failed to link from %@ to %@: %@", source, destination, error.localizedDescription]]);
                 return;
@@ -1060,7 +1064,7 @@ static NSArray<NSString *> *iTermConvertThreePartVersionNumbersToTwoPart(NSArray
     };
     runner.completion = ^(int status) {
         if (status != 0) {
-            RLog(@"Runner %@ FAILED with %@", identifier, [[NSString alloc] initWithData:output encoding:NSUTF8StringEncoding]);
+            RLog(@"Runner %@ FAILED with %@", identifier, RLogRedact([[NSString alloc] initWithData:output encoding:NSUTF8StringEncoding], [NSString stringWithFormat:@"[%@ bytes]", @(output.length)]));
         }
         completion(status == 0, output);
     };

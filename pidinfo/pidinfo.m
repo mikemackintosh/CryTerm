@@ -72,6 +72,7 @@
 - (void)runShellScript:(NSString *)script
                  shell:(NSString *)shell
                   mode:(iTermShellRunMode)mode
+           environment:(NSDictionary<NSString *, NSString *> *)environment
              withReply:(void (^)(NSData * _Nullable, NSData * _Nullable, int))reply {
     // 20s watchdog: above reallyRunShellScript's own 15s deadline, so in the
     // normal wedge case that method terminates the shell and replies first, and
@@ -84,7 +85,7 @@
             syslog(LOG_WARNING, "pidinfo wedged while running script");
             return;
         }
-        [self reallyRunShellScript:script shell:shell mode:mode completion:^(NSData *output,
+        [self reallyRunShellScript:script shell:shell mode:mode environment:environment completion:^(NSData *output,
                                                                              NSData *error,
                                                                              int status) {
             if (!completion()) {
@@ -185,7 +186,7 @@ static DrainResult DrainFDNonBlocking(int fd, NSMutableData * _Nullable sink) {
 // -1 for the >1 MB-output kill, and -2 for everything else we abort ourselves
 // (setup failure of temp dir / FIFO / launch, the 15s deadline kill, or a select
 // error), versus the shell's own >= 0 exit status on success.
-- (void)reallyRunShellScript:(NSString *)script shell:(NSString *)shell mode:(iTermShellRunMode)mode completion:(void (^)(NSData * _Nullable, NSData * _Nullable, int))completion {
+- (void)reallyRunShellScript:(NSString *)script shell:(NSString *)shell mode:(iTermShellRunMode)mode environment:(NSDictionary<NSString *, NSString *> *)environment completion:(void (^)(NSData * _Nullable, NSData * _Nullable, int))completion {
     // Unguessable, private (0700) working directory holding both the script file
     // and the output FIFO. mkdtemp gives us the unguessable name and tight perms.
     NSString *dirTemplate =
@@ -272,6 +273,12 @@ static DrainResult DrainFDNonBlocking(int fd, NSMutableData * _Nullable sink) {
             task.arguments = [iTermShellArguments argumentsForShell:shell
                                                                mode:mode
                                                          scriptPath:scriptPath];
+            if (environment.count > 0) {
+                NSMutableDictionary<NSString *, NSString *> *merged =
+                    [[[NSProcessInfo processInfo] environment] mutableCopy];
+                [merged addEntriesFromDictionary:environment];
+                task.environment = merged;
+            }
             // Null stdin: an interactive shell must not block trying to read input.
             task.standardInput = [NSFileHandle fileHandleWithNullDevice];
             NSPipe *outputPipe = [[NSPipe alloc] init];  // rc/banner noise: drained and discarded
@@ -976,20 +983,32 @@ static const char *GetPathToSelf(void) {
         // Allow 100% CPU utilization for the first x seconds.
         [governor setGracePeriodDuration:1.0];
         const NSInteger token = [governor incr];
-        NSFileHandle *fileHandle = [[NSFileHandle alloc] initWithFileDescriptor:pipe.fileHandleForReading.fileDescriptor
-                                                                 closeOnDealloc:YES];
+        // Read from the pipe's own handle. Wrapping its descriptor in a second NSFileHandle
+        // with closeOnDealloc:YES made two owners close it, and because this queue is
+        // concurrent the second close could hit a descriptor another block had just
+        // opened, making that block's read raise (issue 13250).
+        // Read to EOF before waiting so a child with more output than the pipe buffer
+        // can't block on write and never exit. EOF arrives when the child exits or its
+        // timeout watchdog SIGKILLs it, since it spawns no processes that inherit stdout.
+        NSError *error = nil;
+        NSData *data = [pipe.fileHandleForReading readDataToEndOfFileAndReturnError:&error];
         [task waitUntilExit];
         [governor decr:token];
         if (task.terminationReason == NSTaskTerminationReasonUncaughtSignal) {
             // The child was killed by SIGKILL from its own timeout watchdog (see
-            // PIDInfoGitState.m). Don't read output because it may be incomplete.
+            // PIDInfoGitState.m). Don't use its output because it may be incomplete.
             reply(nil, YES);
             completion();
             return;
         }
+        if (!data) {
+            syslog(LOG_ERR, "Error reading git state: %s", error.description.UTF8String);
+            reply(nil, NO);
+            completion();
+            return;
+        }
 
-        NSData *data = [fileHandle readDataToEndOfFile];
-        NSError *error = nil;
+        error = nil;
         NSKeyedUnarchiver *decoder = [[NSKeyedUnarchiver alloc] initForReadingFromData:data error:&error];
         if (!decoder) {
             reply(nil, NO);

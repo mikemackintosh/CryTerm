@@ -9,6 +9,10 @@
 import XCTest
 @testable import iTerm2SharedARC
 
+// An empty protobuf message has a valid zero-length payload.
+private let receivedMessageUserInfo: [String: Any] = ["request": ITMClientOriginatedMessage(),
+                                                      "data": Data()]
+
 final class iTermScriptHistoryTests: XCTestCase {
     private func makeEntry(_ name: String) -> iTermScriptHistoryEntry {
         return iTermScriptHistoryEntry(name: name,
@@ -99,11 +103,88 @@ final class iTermScriptHistoryTests: XCTestCase {
 
         for entry in [running, stopped] {
             NotificationCenter.default.post(name: NSNotification.Name(iTermAPIServerDidReceiveMessage),
-                                            object: entry.identifier)
+                                            object: entry.identifier,
+                                            userInfo: receivedMessageUserInfo)
         }
 
         XCTAssertEqual(running.callEntries.count, 1)
         XCTAssertEqual(stopped.callEntries.count, 0)
+    }
+
+    func testCallEntriesDescribeTheWireData() throws {
+        let entry = makeEntry(UUID().uuidString)
+        let request = ITMClientOriginatedMessage()
+        request.id_p = 1234
+        let requestData = try XCTUnwrap(request.data())
+        request.id_p = 42
+        NotificationCenter.default.post(name: NSNotification.Name(iTermAPIServerDidReceiveMessage),
+                                        object: entry.identifier,
+                                        userInfo: ["request": request, "data": requestData])
+        let response = ITMServerOriginatedMessage()
+        response.id_p = 5678
+        let responseData = try XCTUnwrap(response.data())
+        response.id_p = 42
+        NotificationCenter.default.post(name: NSNotification.Name(iTermAPIServerWillSendMessage),
+                                        object: entry.identifier,
+                                        userInfo: ["message": response, "data": responseData])
+
+        let calls = entry.callEntries
+        XCTAssertEqual(calls.count, 2)
+        let sent = try XCTUnwrap(calls.first)
+        let received = try XCTUnwrap(calls.last)
+        XCTAssertTrue(sent.hasPrefix("Script → CryTerm "))
+        XCTAssertTrue(sent.contains("id: 1234"), sent)
+        XCTAssertTrue(received.hasPrefix("Script ← CryTerm "))
+        XCTAssertTrue(received.contains("id: 5678"), received)
+        XCTAssertEqual(entry.callEntries, calls)
+    }
+
+    func testMissingPayloadsFallBackToTheMessage() throws {
+        let entry = makeEntry(UUID().uuidString)
+        let request = ITMClientOriginatedMessage()
+        request.id_p = 1234
+        NotificationCenter.default.post(name: NSNotification.Name(iTermAPIServerDidReceiveMessage),
+                                        object: entry.identifier,
+                                        userInfo: ["request": request])
+        let response = ITMServerOriginatedMessage()
+        response.id_p = 5678
+        NotificationCenter.default.post(name: NSNotification.Name(iTermAPIServerWillSendMessage),
+                                        object: entry.identifier,
+                                        userInfo: ["message": response])
+
+        let calls = entry.callEntries
+        XCTAssertEqual(calls.count, 2)
+        let sent = try XCTUnwrap(calls.first)
+        let received = try XCTUnwrap(calls.last)
+        XCTAssertTrue(sent.hasPrefix("Script → CryTerm "))
+        XCTAssertTrue(sent.contains("Could not serialize"), sent)
+        XCTAssertTrue(sent.contains("id: 1234"), sent)
+        XCTAssertTrue(received.hasPrefix("Script ← CryTerm "))
+        XCTAssertTrue(received.contains("Could not serialize"), received)
+        XCTAssertTrue(received.contains("id: 5678"), received)
+    }
+
+    func testNotificationsWithoutPayloadOrMessageAreSkipped() {
+        let entry = makeEntry(UUID().uuidString)
+        NotificationCenter.default.post(name: NSNotification.Name(iTermAPIServerDidReceiveMessage),
+                                        object: entry.identifier,
+                                        userInfo: [:])
+        NotificationCenter.default.post(name: NSNotification.Name(iTermAPIServerWillSendMessage),
+                                        object: entry.identifier,
+                                        userInfo: nil)
+        XCTAssertTrue(entry.callEntries.isEmpty)
+    }
+
+    func testUnparseablePayloadSaysSo() throws {
+        let entry = makeEntry(UUID().uuidString)
+        // 0xFF starts a field with an invalid wire type.
+        let garbage = Data([0xFF, 0xFF, 0xFF])
+        NotificationCenter.default.post(name: NSNotification.Name(iTermAPIServerDidReceiveMessage),
+                                        object: entry.identifier,
+                                        userInfo: ["request": ITMClientOriginatedMessage(), "data": garbage])
+        let call = try XCTUnwrap(entry.callEntries.first)
+        XCTAssertTrue(call.contains("Could not parse this 3-byte message"), call)
+        XCTAssertEqual(entry.callEntries, [call])
     }
 
     // A connection that reuses a closed connection's key (it2 over SSH, or a
@@ -114,7 +195,8 @@ final class iTermScriptHistoryTests: XCTestCase {
         entry.resumeRunning()
 
         NotificationCenter.default.post(name: NSNotification.Name(iTermAPIServerDidReceiveMessage),
-                                        object: entry.identifier)
+                                        object: entry.identifier,
+                                        userInfo: receivedMessageUserInfo)
 
         XCTAssertTrue(entry.isRunning)
         XCTAssertEqual(entry.callEntries.count, 1)
@@ -141,7 +223,8 @@ final class iTermScriptHistoryTests: XCTestCase {
         entry.resumeRunning()
 
         NotificationCenter.default.post(name: NSNotification.Name(iTermAPIServerDidReceiveMessage),
-                                        object: entry.identifier)
+                                        object: entry.identifier,
+                                        userInfo: receivedMessageUserInfo)
 
         XCTAssertEqual(entry.callEntries.count, 1)
     }
@@ -158,7 +241,8 @@ final class iTermScriptHistoryTests: XCTestCase {
 
     private func postReceivedMessage(for entry: iTermScriptHistoryEntry) {
         NotificationCenter.default.post(name: NSNotification.Name(iTermAPIServerDidReceiveMessage),
-                                        object: entry.identifier)
+                                        object: entry.identifier,
+                                        userInfo: receivedMessageUserInfo)
     }
 
     func testEntryStaysRunningUntilItsLastConnectionCloses() {
@@ -376,7 +460,7 @@ final class iTermScriptConsoleConnectionTests: XCTestCase {
 
         XCTAssertTrue(entry.isRunning)
         XCTAssertEqual(entry.onlyPid, 111)
-        post(iTermAPIServerDidReceiveMessage)
+        post(iTermAPIServerDidReceiveMessage, userInfo: receivedMessageUserInfo)
         XCTAssertEqual(entry.callEntries.count, 1)
         post(iTermAPIServerConnectionClosed)
         XCTAssertFalse(entry.isRunning)
@@ -411,8 +495,95 @@ final class iTermScriptConsoleConnectionTests: XCTestCase {
 
         XCTAssertTrue(entry.isRunning)
         XCTAssertEqual(entry.onlyPid, 222)
-        post(iTermAPIServerDidReceiveMessage)
+        post(iTermAPIServerDidReceiveMessage, userInfo: receivedMessageUserInfo)
         XCTAssertEqual(entry.callEntries.count, 1)
         post(iTermAPIServerConnectionClosed)
+    }
+}
+
+/// A request cookie command that records its deferred reply instead of handing it to the Apple
+/// Event machinery. The command suspends itself and replies later through
+/// `resumeExecution(withResult:)`. A command created by a test has no Apple Event to suspend or
+/// answer, so neither override calls super.
+private final class DeferredReplyRequestCookieCommand: iTermRequestCookieCommand {
+    private(set) var didSuspend = false
+    private(set) var resumedResult: Any?
+    var onResume: (() -> Void)?
+
+    override func suspendExecution() {
+        didSuspend = true
+    }
+
+    override func resumeExecution(withResult result: Any?) {
+        resumedResult = result
+        onResume?()
+    }
+}
+
+// Issue 13183: agent hooks request a cookie on every event, and under load a hook can be killed
+// after getting one but before connecting. The Script Console entry must therefore come from the
+// accepted connection, not from the cookie request, or each such hook leaves an entry that stays
+// running forever.
+final class iTermRequestCookieCommandTests: XCTestCase {
+    private var savedAPIEnabled = false
+
+    override func setUp() {
+        super.setUp()
+        _ = iTermScriptConsole.sharedInstance()
+        savedAPIEnabled = iTermPreferences.bool(forKey: kPreferenceKeyEnableAPIServer)
+        iTermPreferences.setBool(true, forKey: kPreferenceKeyEnableAPIServer)
+    }
+
+    override func tearDown() {
+        iTermPreferences.setBool(savedAPIEnabled, forKey: kPreferenceKeyEnableAPIServer)
+        super.tearDown()
+    }
+
+    private func requestCookie(appName: String) throws -> (cookie: String, key: String) {
+        let description = try XCTUnwrap(NSScriptCommandDescription(
+            suiteName: "iTerm2",
+            commandName: "request cookie",
+            dictionary: ["CommandClass": "iTermRequestCookieCommand",
+                         "AppleEventCode": "rqck",
+                         "AppleEventClassCode": "Itrm"]))
+        let command = DeferredReplyRequestCookieCommand(commandDescription: description)
+        command.arguments = ["appName": appName]
+        let replied = expectation(description: "request cookie replied")
+        command.onResume = { replied.fulfill() }
+        XCTAssertNil(command.performDefaultImplementation())
+        // The reply arrives on the main queue after a check on another queue, so the wait ends as
+        // soon as it is delivered; the timeout only bounds a reply that never comes.
+        wait(for: [replied], timeout: 30)
+        XCTAssertTrue(command.didSuspend)
+        let result = try XCTUnwrap(command.resumedResult as? String)
+        let parts = result.split(separator: " ").map(String.init)
+        XCTAssertEqual(parts.count, 2, result)
+        return (try XCTUnwrap(parts.first), try XCTUnwrap(parts.last))
+    }
+
+    private func entries(named name: String) -> [iTermScriptHistoryEntry] {
+        return iTermScriptHistory.sharedInstance().entries.filter { $0.name == name }
+    }
+
+    func testCookieRequestAddsNoEntryUntilItsConnectionIsAccepted() throws {
+        let appName = "cookie-test-\(UUID().uuidString)"
+        let displayName = "\u{2248}" + appName
+        let (_, key) = try requestCookie(appName: appName)
+
+        XCTAssertTrue(entries(named: displayName).isEmpty)
+
+        // What iTermAPIServer posts when a connection presenting that key is accepted.
+        let identifier = try XCTUnwrap(
+            iTermAPIConnectionIdentifierController.sharedInstance().identifier(forKey: key) as? String)
+        NotificationCenter.default.post(name: NSNotification.Name(iTermAPIServerConnectionAccepted),
+                                        object: identifier,
+                                        userInfo: ["reason": "test", "job": displayName, "pids": [111]])
+        let entry = try XCTUnwrap(iTermScriptHistory.sharedInstance().entry(withIdentifier: identifier))
+        XCTAssertEqual(entry.name, displayName)
+        XCTAssertTrue(entry.isRunning)
+
+        NotificationCenter.default.post(name: NSNotification.Name(iTermAPIServerConnectionClosed),
+                                        object: identifier)
+        XCTAssertTrue(entry.isFinished)
     }
 }

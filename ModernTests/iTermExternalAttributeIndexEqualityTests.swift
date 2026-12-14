@@ -88,33 +88,61 @@ final class iTermExternalAttributeIndexEqualityTests: XCTestCase {
 
     // MARK: - Uniform indexes
 
-    func testUniformIndexesWithDifferentAttributesAreNotEqual() {
-        let lhs = iTermUniformExternalAttributes.withAttribute(hyperlink("https://a.example.com"))
-        let rhs = iTermUniformExternalAttributes.withAttribute(hyperlink("https://b.example.com"))
+    func testUniformIndexesWithDifferentAttributesAreNotEqual() throws {
+        let lhs = try XCTUnwrap(iTermUniformExternalAttributes.withAttribute(hyperlink("https://a.example.com")))
+        let rhs = try XCTUnwrap(iTermUniformExternalAttributes.withAttribute(hyperlink("https://b.example.com")))
         XCTAssertFalse(lhs.isEqual(toExternalAttributeIndex: rhs))
         XCTAssertFalse(rhs.isEqual(toExternalAttributeIndex: lhs))
     }
 
-    func testUniformIndexesWithSameAttributeAreEqual() {
+    func testUniformIndexesWithSameAttributeAreEqual() throws {
         let attribute = hyperlink("https://a.example.com")
-        let lhs = iTermUniformExternalAttributes.withAttribute(attribute)
-        let rhs = iTermUniformExternalAttributes.withAttribute(attribute)
+        let lhs = try XCTUnwrap(iTermUniformExternalAttributes.withAttribute(attribute))
+        let rhs = try XCTUnwrap(iTermUniformExternalAttributes.withAttribute(attribute))
         XCTAssertTrue(lhs.isEqual(toExternalAttributeIndex: rhs))
     }
 
-    func testNonEmptyUniformIndexIsNotEqualToNil() {
-        let uniform = iTermUniformExternalAttributes.withAttribute(hyperlink("https://a.example.com"))
+    func testNonEmptyUniformIndexIsNotEqualToNil() throws {
+        let uniform = try XCTUnwrap(iTermUniformExternalAttributes.withAttribute(hyperlink("https://a.example.com")))
         XCTAssertFalse(iTermExternalAttributeIndex.externalAttributeIndex(uniform, isEqualToIndex: nil))
         XCTAssertFalse(iTermExternalAttributeIndex.externalAttributeIndex(nil, isEqualToIndex: uniform))
     }
 
-    func testUniformIndexIsNotEqualToSparseIndex() {
+    func testUniformIndexIsNotEqualToSparseIndex() throws {
         let attribute = hyperlink("https://a.example.com")
-        let uniform = iTermUniformExternalAttributes.withAttribute(attribute)
+        let uniform = try XCTUnwrap(iTermUniformExternalAttributes.withAttribute(attribute))
         let sparse = index(attribute, at: 0)
         XCTAssertFalse(uniform.isEqual(toExternalAttributeIndex: sparse))
         XCTAssertFalse(sparse.isEqual(toExternalAttributeIndex: uniform))
         XCTAssertFalse(uniform.isEqual(toExternalAttributeIndex: iTermExternalAttributeIndex()))
         XCTAssertFalse(iTermExternalAttributeIndex().isEqual(toExternalAttributeIndex: uniform))
+    }
+
+    // A uniform index can't be changed, but a copy of it for a known length can, and changing the
+    // copy leaves the original alone.
+    func testMutableCopyWithLengthOfUniformIndex() {
+        let link = hyperlink("https://example.com/")
+        guard let uniform = iTermUniformExternalAttributes.withAttribute(link) else {
+            XCTFail("No uniform index")
+            return
+        }
+        let copy = uniform.mutableCopy(withLength: 3)
+        XCTAssertFalse(copy is iTermUniformExternalAttributes)
+        XCTAssertNotNil(copy.attribute(at: 0)?.url)
+        XCTAssertNotNil(copy.attribute(at: 2)?.url)
+        XCTAssertNil(copy.attribute(at: 3))
+        copy.setAttributes(nil, at: 1, count: 1)
+        XCTAssertNil(copy.attribute(at: 1))
+        XCTAssertNotNil(uniform.attribute(at: 1)?.url)
+    }
+
+    func testMutableCopyWithLengthOfSparseIndex() {
+        let sparse = iTermExternalAttributeIndex()
+        sparse.setAttributes(hyperlink("https://example.com/"), at: 5, count: 1)
+        let copy = sparse.mutableCopy(withLength: 2)
+        // A sparse copy keeps everything; the length only matters for a uniform index.
+        XCTAssertNotNil(copy.attribute(at: 5)?.url)
+        copy.setAttributes(nil, at: 5, count: 1)
+        XCTAssertNotNil(sparse.attribute(at: 5)?.url)
     }
 }

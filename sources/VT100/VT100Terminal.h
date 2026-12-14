@@ -58,6 +58,9 @@ typedef NS_OPTIONS(int, VT100TerminalKeyReportingFlags) {
 // when the same advanced setting as bidiSupportMode is on.
 @property(nonatomic, readonly) iTermBidiDirection bidiDirectionHint;
 @property(nonatomic, assign) BOOL insertMode;
+// LNM (SM 20). When set, LF, VT and FF also return to the first column, or to the left margin
+// when the cursor is within the margins.
+@property(nonatomic, assign) BOOL lineFeedMode;
 @property(nonatomic, assign) BOOL sendReceiveMode;  // TODO: This is not actually used. It is a write-only variable. I guess I should add support for it but I doubt it's used much.
 @property(nonatomic, readonly) int charset;  // G0 through G3
 @property(nonatomic, assign) MouseMode mouseMode;
@@ -129,6 +132,9 @@ typedef NS_OPTIONS(int, VT100TerminalKeyReportingFlags) {
 @property(nonatomic, copy) NSString *currentBlockIDList;
 @property(nonatomic, readonly) screen_char_t defaultChar;
 @property(nonatomic, readonly) screen_char_t processedDefaultChar;
+// Attribute for cells filled with defaultChar. Non-nil only when defaultChar's
+// colors are dual-mode (ColorModeExternal), so the light/dark pair survives erase.
+@property(nonatomic, readonly) iTermExternalAttribute *defaultExternalAttribute;
 
 @property(atomic) BOOL dirty;
 typedef NS_ENUM(NSUInteger, VT100TerminalFramerRecoveryMode) {
@@ -232,6 +238,9 @@ typedef NS_ENUM(NSUInteger, VT100TerminalResetReason) {
 - (void)updateDefaultChar;
 
 - (void)sendDarkModeDSR;
+
+// The CSI ? 997 ; Ps n report that sendDarkModeDSR sends.
+- (NSData *)darkModeDSR;
 
 @property (nonatomic) iTermEmulationLevel emulationLevel;
 

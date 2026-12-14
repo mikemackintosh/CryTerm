@@ -15,6 +15,8 @@
 @protocol iTermProfilePreferencesBaseViewControllerDelegate <NSObject>
 
 - (Profile *)profilePreferencesCurrentProfile;
+// The current profile's guid, without looking the profile up in its model.
+- (NSString *)profilePreferencesCurrentProfileGuid;  // nil if none is selected
 - (ProfileModel *)profilePreferencesCurrentModel;
 - (void)profilePreferencesContentViewSizeDidChange:(iTermSizeRememberingView *)view;
 - (BOOL)editingTmuxSession;
@@ -30,6 +32,10 @@
 @property(nonatomic, readonly) ProfileType profileType;
 
 - (void)setObject:(NSObject *)value forKey:(NSString *)key withSideEffects:(BOOL)sideEffects;
+
+// Sets values and removes keys, all at once (one notification posted). A
+// removed key goes back to its default.
+- (void)setObjectsFromDictionary:(NSDictionary *)dictionary removingKeys:(NSArray<NSString *> *)keysToRemove;
 
 // Update controls' values after the selected profile changes.
 - (void)reloadProfile;

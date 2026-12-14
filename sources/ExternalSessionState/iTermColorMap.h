@@ -157,6 +157,9 @@ extern const int kColorMap24bitBase;
 
 @property(nonatomic, assign) BOOL dimOnlyText;
 @property(nonatomic, assign) double dimmingAmount;
+// Gray level that dimming moves colors toward. 0.5 is the classic neutral gray; 0 fades to black
+// and 1 fades to white, like a translucent shade over the pane. Not used when dimOnlyText is on.
+@property(nonatomic, assign) double dimmingGrayLevel;
 @property(nonatomic, assign) double mutingAmount;
 @property(nonatomic, assign) id<iTermColorMapDelegate> delegate;
 @property(nonatomic, assign) double minimumContrast;
@@ -169,6 +172,16 @@ extern const int kColorMap24bitBase;
 + (iTermColorMapKey)keyFor8bitRed:(int)red
                             green:(int)green
                              blue:(int)blue;
+
+// The keys of the colors that a program can reset one at a time with an escape sequence: the
+// foreground, background, cursor, selection and selected text colors, and the 16 ANSI colors.
++ (NSArray<NSNumber *> *)colorMapKeysResettableByEscapeSequence;
+
+// The base profile keys of the colors in +colorMapKeysResettableByEscapeSequence, in the same order.
++ (NSArray<NSString *> *)baseProfileKeysResettableByEscapeSequence;
+
+// Maps color map keys to base profile keys. The same as the instance method of this name.
++ (NSDictionary<NSNumber *, NSString *> *)colormapKeyToProfileKeyDictionary;
 
 - (void)setColor:(NSColor *)theColor forKey:(iTermColorMapKey)theKey;
 - (iTermColorMap *)copy;

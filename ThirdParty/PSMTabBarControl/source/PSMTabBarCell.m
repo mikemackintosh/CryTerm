@@ -106,6 +106,11 @@ static NSRect PSMConvertAccessibilityFrameToScreen(NSView *view, NSRect frame) {
 
 - (NSRect)accessibilityFrame {
     PSMTabBarCell *cell = self.cell;
+    // The cell is nil once its tab closed. Its control view was then nil too, so no style was
+    // asked and the conversion gave NSZeroRect. The style's parameter is nonnull.
+    if (!cell) {
+        return NSZeroRect;
+    }
     NSView<PSMTabBarControlProtocol> *controlView = cell.psmTabControlView;
     return PSMConvertAccessibilityFrameToScreen(controlView, [[controlView style] closeButtonRectForTabCell:cell]);
 }
@@ -187,6 +192,11 @@ static NSRect PSMConvertAccessibilityFrameToScreen(NSView *view, NSRect frame) {
     NSMutableArray<PSMCachedTitle *> *_subtitleCache;
     NSTrackingArea *_cellTrackingArea;
     NSTrackingArea *_closeButtonTrackingArea;
+    // The views the tracking areas above were added to. Remembering these
+    // avoids searching view.trackingAreas, which copies an array and made
+    // relayout quadratic in the number of tabs.
+    __weak NSView *_cellTrackingAreaView;
+    __weak NSView *_closeButtonTrackingAreaView;
 }
 
 #pragma mark - Creation/Destruction
@@ -369,6 +379,7 @@ static NSRect PSMConvertAccessibilityFrameToScreen(NSView *view, NSRect frame) {
 }
 
 - (void)reallySetStringValue:(NSString *)aString {
+    // This redraws through -[PSMTabBarControl updateCellInside:].
     [super setStringValue:aString];
 
     if (!_delayedStringValueTimer) {
@@ -385,7 +396,18 @@ static NSRect PSMConvertAccessibilityFrameToScreen(NSView *view, NSRect frame) {
     _delayedStringValueTimer = nil;
     _stringSize = [[self cachedTitle] size];
     // need to redisplay now - binding observation was too quick.
-    [[self psmTabControlView] update:[[self psmTabControlView] automaticallyAnimates]];
+    [self contentsDidChange];
+}
+
+// Laying out and redrawing the whole bar is slow when there are many tabs, and programs that animate
+// their titles make it frequent. Don't do it for a change that shows only within this cell.
+- (void)contentsDidChange {
+    NSView<PSMTabBarControlProtocol> *control = [self psmTabControlView];
+    if ([control layoutDependsOnContentsOfCell:self]) {
+        [control update:[control automaticallyAnimates]];
+    } else {
+        [control redrawCell:self];
+    }
 }
 
 - (NSSize)stringSize {
@@ -486,7 +508,7 @@ static NSRect PSMConvertAccessibilityFrameToScreen(NSView *view, NSRect frame) {
 
 - (void)setHasIcon:(BOOL)value {
     _hasIcon = value;
-    [[self psmTabControlView] update:[[self psmTabControlView] automaticallyAnimates]]; // binding notice is too fast
+    [self contentsDidChange]; // binding notice is too fast
 }
 
 - (BOOL)hasIcon {
@@ -556,6 +578,10 @@ static NSRect PSMConvertAccessibilityFrameToScreen(NSView *view, NSRect frame) {
 
 - (float)desiredWidthOfCell {
     return [[[self psmTabControlView] style] desiredWidthOfTabCell:self];
+}
+
+- (BOOL)isHiddenByCollapse {
+    return self.isCollapsedHidden && (NSWidth(self.frame) <= 0 || NSHeight(self.frame) <= 0);
 }
 
 #pragma mark - Drawing
@@ -641,19 +667,25 @@ static NSRect PSMConvertAccessibilityFrameToScreen(NSView *view, NSRect frame) {
 }
 
 - (void)removeCloseButtonTrackingRectFrom:(NSView *)view {
-    [self removeTrackingArea:&_closeButtonTrackingArea from:view];
+    [self removeTrackingArea:&_closeButtonTrackingArea
+                     addedTo:&_closeButtonTrackingAreaView
+                        from:view];
 }
 
 - (void)removeCellTrackingRectFrom:(NSView *)view {
-    [self removeTrackingArea:&_cellTrackingArea from:view];
+    [self removeTrackingArea:&_cellTrackingArea
+                     addedTo:&_cellTrackingAreaView
+                        from:view];
 }
 
-- (void)removeTrackingArea:(NSTrackingArea * __strong *)areaPtr from:(NSView *)view {
+- (void)removeTrackingArea:(NSTrackingArea * __strong *)areaPtr
+                   addedTo:(NSView * __weak *)ownerPtr
+                      from:(NSView *)view {
     NSTrackingArea *area = *areaPtr;
     if (!area) {
         return;
     }
-    if (![view.trackingAreas containsObject:area]) {
+    if (view == nil || *ownerPtr != view) {
         return;
     }
     @try {
@@ -661,6 +693,7 @@ static NSRect PSMConvertAccessibilityFrameToScreen(NSView *view, NSRect frame) {
     } @catch (NSException *exception) {
     }
     *areaPtr = nil;
+    *ownerPtr = nil;
 }
 
 - (void)setCellTrackingRect:(NSRect)rect
@@ -676,6 +709,7 @@ static NSRect PSMConvertAccessibilityFrameToScreen(NSView *view, NSRect frame) {
                                                        userInfo:userData];
     [view addTrackingArea:area];
     _cellTrackingArea = area;
+    _cellTrackingAreaView = view;
 }
 
 - (void)setCloseButtonTrackingRect:(NSRect)rect
@@ -691,6 +725,22 @@ static NSRect PSMConvertAccessibilityFrameToScreen(NSView *view, NSRect frame) {
                                                        userInfo:userData];
     [view addTrackingArea:area];
     _closeButtonTrackingArea = area;
+    _closeButtonTrackingAreaView = view;
+}
+
+- (void)moveCloseButtonTrackingRectTo:(NSRect)rect
+                               inView:(NSView *)view
+                        mouseLocation:(NSPoint)mouseLocation {
+    if (!_closeButtonTrackingArea || NSEqualRects(_closeButtonTrackingArea.rect, rect)) {
+        return;
+    }
+    NSDictionary *userInfo = _closeButtonTrackingArea.userInfo;
+    [self removeCloseButtonTrackingRectFrom:view];
+    [self setCloseButtonTrackingRect:rect userData:userInfo assumeInside:NO view:view];
+    const BOOL over = NSMouseInRect(mouseLocation, rect, view.isFlipped);
+    if (over != self.closeButtonOver) {
+        self.closeButtonOver = over;
+    }
 }
 
 #pragma mark - Drag Support

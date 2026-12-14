@@ -14,6 +14,10 @@ protocol PortholeMarkReading: iTermMarkProtocol {
 
 @objc
 class PortholeMark: iTermMark, PortholeMarkReading, iTermWidthSavingMark {
+    // The kitty image placements of the lines the porthole replaced, put back when the porthole
+    // is removed. Kept in memory only: not saved and not copied to a doppelganger.
+    @objc var kittySavedPlacements: [NSObject]?
+
     private static let mutex = Mutex()
     let uniqueIdentifier: String
     private var _savedWidth: Int32?
@@ -243,7 +247,9 @@ class PortholeRegistry: NSObject {
     }
 
     func incrementGeneration() {
-        _generation += 1
+        // A fresh number from the shared counter, never an in-place increment, so it can't equal
+        // a generation saved by an earlier run. See iTermGeneration.h.
+        _generation = iTermGenerationNext()
         DispatchQueue.main.async {
             NSApp.invalidateRestorableState()
         }
@@ -267,7 +273,8 @@ class PortholeRegistry: NSObject {
                 let generation = dictionary[generationKey] as? Int,
                let portholes = dictionary[portholesKey] as? [String: NSDictionary] {
                 self.pending = pending.merging(portholes) { lhs, _ in lhs }
-                self.generation = generation
+                // Merges into existing state. See iTermGenerationAdopt.
+                _generation = iTermGenerationAdopt(_generation, generation)
             }
         }
     }
@@ -295,8 +302,8 @@ class PortholeRegistry: NSObject {
 
     @objc(decodeRecord:) func decode(record: iTermEncoderGraphRecord) {
         mutex.sync {
-            // Preserve generation so unchanged state can skip re-encoding.
-            _generation = max(_generation, record.generation)
+            // Merges into existing state. See iTermGenerationAdopt.
+            _generation = iTermGenerationAdopt(_generation, record.generation)
             record.enumerateArray(withKey: "portholes") { identifier, index, plist, stop in
                 guard let dict = plist as? NSDictionary else {
                     return

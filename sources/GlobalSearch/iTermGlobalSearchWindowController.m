@@ -10,10 +10,9 @@
 #import "FindContext.h"
 #import "iTerm2SharedARC-Swift.h"
 #import "iTermController.h"
+#import "NSAppearance+iTerm.h"
 #import "iTermFocusReportingTextField.h"
 #import "iTermGlobalSearchEngine.h"
-#import "iTermGlobalSearchOutlineView.h"
-#import "iTermGlobalSearchResult.h"
 #import "iTermSearchFieldCell.h"
 #import "iTermUserDefaults.h"
 #import "NSArray+iTerm.h"
@@ -68,7 +67,7 @@
     // because they won't be searchable until the document starts and they won't be usefully searchable until "enough" of the
     // document loads (which could take infinite time, oh well)
     [[[iTermController sharedInstance] terminals] enumerateObjectsUsingBlock:^(PseudoTerminal *term, NSUInteger idx, BOOL *stop) {
-        for (PTYSession *session in term.allSessions) {
+        for (PTYSession *session in [PTYSession sessionsToSearchGloballyInTabs:term.allSessions]) {
             if (session.isBrowserSession) {
                 [session.view.browserViewController performDeferredInitializationInWindow:term.window];
             }
@@ -85,11 +84,12 @@
 }
 
 - (NSArray<PTYSession *> *)sessions {
-    return [[[iTermController sharedInstance] terminals] flatMapWithBlock:^NSArray *(PseudoTerminal *terminal) {
+    NSArray<PTYSession *> *tabSessions = [[[iTermController sharedInstance] terminals] flatMapWithBlock:^NSArray *(PseudoTerminal *terminal) {
         return [terminal.tabs flatMapWithBlock:^NSArray *(PTYTab *tab) {
             return tab.sessions;
         }];
     }];
+    return [PTYSession sessionsToSearchGloballyInTabs:tabSessions];
 }
 
 - (void)setFraction:(double)progress {
@@ -178,7 +178,7 @@ static double EuclideanDistance(NSPoint p1, NSPoint p2) {
     if (guid) {
         PTYSession *session = [[iTermController sharedInstance] anySessionWithGUID:guid];
         [self restoreAlternateScreensWithAnnouncement:YES];
-        [session reveal];
+        [session revealForGlobalSearch];
         return;
     }
     id<iTermGlobalSearchResultProtocol> result;
@@ -198,7 +198,7 @@ static double EuclideanDistance(NSPoint p1, NSPoint p2) {
         return;
     }
 
-    [result.session reveal];
+    [result.session revealForGlobalSearch];
     __weak __typeof(self) weakSelf = self;
     [result revealWithState:_state completion:^(NSRect hull) {
         if (hull.size.width > 0 && hull.size.height > 0) {
@@ -257,6 +257,11 @@ static double EuclideanDistance(NSPoint p1, NSPoint p2) {
 }
 
 - (void)activate {
+    // The controller is created once and reused, so the appearance is updated
+    // each time it is shown to follow the current theme and session.
+    PTYSession *session = [[iTermController sharedInstance] currentTerminal].currentSession;
+    self.window.appearance = [NSAppearance it_appearanceForSessionBackgroundColor:session.effectiveUnprocessedBackgroundColor];
+    DLog(@"Global search appearance set to %@", self.window.appearance.name);
     [self.window makeKeyAndOrderFront:nil];
     [_searchField.window makeFirstResponder:_searchField];
 }
@@ -387,7 +392,7 @@ static double EuclideanDistance(NSPoint p1, NSPoint p2) {
             textField.frame = view.bounds;
             textField.autoresizingMask = (NSViewWidthSizable | NSViewHeightSizable);
         }
-        view.textField.stringValue = [[[[iTermController sharedInstance] sessionWithGUID:guid] name] removingHTMLFromTabTitleIfNeeded] ?: @"Session";
+        view.textField.stringValue = [[[[iTermController sharedInstance] anySessionWithGUID:guid] name] removingHTMLFromTabTitleIfNeeded] ?: @"Session";
         return view;
     }
 

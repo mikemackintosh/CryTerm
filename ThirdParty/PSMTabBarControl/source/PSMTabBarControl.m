@@ -51,6 +51,7 @@ const CGFloat kPSMTabBarCellIconPadding = 4;
 const CGFloat kPSMMinimumTitleWidth = 30;
 const CGFloat kPSMTabBarIndicatorWidth = 16.0;
 const CGFloat kPSMTabBarIconWidth = 16.0;
+const NSTimeInterval PSMTabBarPointerHoldInterval = 2.0;
 const CGFloat kPSMHideAnimationSteps = 2.0;
 const CGSize PSMTabBarGraphicSize = { 16.0, 16.0 };
 const CGFloat PSMTabBarGraphicMargin = 2;
@@ -72,6 +73,7 @@ PSMTabBarControlOptionKey PSMTabBarControlOptionColoredMinimalOutlineStrength =
     @"PSMTabBarControlOptionColoredMinimalOutlineStrength";
 PSMTabBarControlOptionKey PSMTabBarControlOptionColoredUnselectedTabTextProminence = @"PSMTabBarControlOptionColoredUnselectedTabTextProminence";
 PSMTabBarControlOptionKey PSMTabBarControlOptionDimmingAmount = @"PSMTabBarControlOptionDimmingAmount";
+PSMTabBarControlOptionKey PSMTabBarControlOptionDimmingGrayLevel = @"PSMTabBarControlOptionDimmingGrayLevel";
 PSMTabBarControlOptionKey PSMTabBarControlOptionMinimalStyleTreatLeftInsetAsPartOfFirstTab = @"PSMTabBarControlOptionMinimalStyleTreatLeftInsetAsPartOfFirstTab";
 PSMTabBarControlOptionKey PSMTabBarControlOptionMinimumSpaceForLabel =
     @"PSMTabBarControlOptionMinimumSpaceForLabel";
@@ -89,6 +91,7 @@ PSMTabBarControlOptionKey PSMTabBarControlOptionTextColor = @"PSMTabBarControlOp
 PSMTabBarControlOptionKey PSMTabBarControlOptionLightModeInactiveTabDarkness = @" PSMTabBarControlOptionLightModeInactiveTabDarkness";
 PSMTabBarControlOptionKey PSMTabBarControlOptionDarkModeInactiveTabDarkness = @" PSMTabBarControlOptionDarkModeInactiveTabDarkness";
 PSMTabBarControlOptionKey PSMTabBarControlOptionPUAFontProvider = @"PSMTabBarControlOptionPUAFontProvider";
+PSMTabBarControlOptionKey PSMTabBarControlOptionFoldsSubtitleIntoTitle = @"PSMTabBarControlOptionFoldsSubtitleIntoTitle";
 
 @interface PSMToolTip: NSObject
 @property (nonatomic, readonly) NSRect rect;
@@ -147,7 +150,11 @@ PSMTabBarControlOptionKey PSMTabBarControlOptionPUAFontProvider = @"PSMTabBarCon
 @end
 
 @interface PSMTabBarControl ()<PSMTabBarControlProtocol, NSMenuItemValidation, NSViewToolTipOwner>
+// The height of one line of heading text.
+@property(nonatomic, readonly) CGFloat sectionHeadingLineHeight;
 - (void)removeTabProgressBarForCell:(PSMTabBarCell *)cell;
+- (id<PSMTabGroup>)sectionHeadingGroupForChip:(PSMTabBarCell *)chip;
+- (void)drawSectionHeadingsInRect:(NSRect)dirtyRect;
 // Hit-test a group chip (chips are invisible to -cellForPoint:).
 - (PSMTabBarCell *)chipForPoint:(NSPoint)point;
 - (void)clearPreDragSelection;
@@ -162,9 +169,24 @@ static const NSTimeInterval PSMTabBarSpringLoadingDelay = 0.6;
     // The tab a tab switcher has highlighted, drawn with an outline.
     __weak NSTabViewItem *_previewedTabViewItem;
 
+    // Multiple selection made by Shift- and Cmd-clicking (see
+    // -multiSelectedTabViewItems). It holds its tabs weakly and has no order;
+    // bar order comes from _cells. Emptied when the selection ends. It also
+    // remembers the last Cmd-click, so the second click of a Cmd-double-click
+    // can undo it; that is forgotten on the next single click.
+    iTermTabMultiSelection *_multiSelection;
+    // Whether the last mouse-down was a Cmd-click that toggles a tab in the
+    // multiple selection, decided then so the mouse-up agrees with it.
+    BOOL _mouseDownTogglesTabSelection;
+
     // The tab a drag is resting over, which will be selected if it stays there. Not retained: it
     // is checked against _cells before use.
     PSMTabBarCell *_springLoadingCell;
+    // Where the last spring-load fired. Selecting a tab can move the others,
+    // as during a search, so another tab may now be under the mouse. Don't
+    // spring-load it until the mouse moves.
+    NSPoint _springLoadedPoint;
+    BOOL _haveSpringLoadedPoint;
 
     // A tab drag entered while locked to another tab bar, so it was refused. It is
     // let in once it unlocks.
@@ -208,6 +230,12 @@ static const NSTimeInterval PSMTabBarSpringLoadingDelay = 0.6;
     CGFloat _collapseVerticalCellX;
     CGFloat _collapseVerticalCellWidth;
     CGFloat _collapseVerticalGap;   // divider gap: slot advance minus drawn height
+    // From the last committed horizontal layout: the narrowest chip that
+    // shares the tabs' width, or 0 if none. A chip gets MAX(own, share), so
+    // MAX(own, this) is any sharing chip's width. For sizing such chips when no
+    // laid-out tab is around to copy (see
+    // -settledWidthOfCollapsedTabGroupChipWithWidth:cells:).
+    CGFloat _lastSharedTabWidth;
 
     // vertical tab resizing
     BOOL _resizing;
@@ -227,6 +255,8 @@ static const NSTimeInterval PSMTabBarSpringLoadingDelay = 0.6;
     BOOL _keepSelectedTabInView;
     // Guards against reallyUpdate: -> scrollSelectedTabIntoView -> update: -> reallyUpdate: recursion.
     BOOL _adjustingScrollForSelection;
+    // YES while tab cells are in displayOrder rather than tab view order.
+    BOOL _cellsAreInDisplayOrder;
 
 
     // animation for hide/show
@@ -243,7 +273,17 @@ static const NSTimeInterval PSMTabBarSpringLoadingDelay = 0.6;
     BOOL _haveInitialDragLocation;
     NSPoint _initialDragLocation;
     BOOL _didDrag;
+    // A drag that began on a group chip was refused; swallow the rest of it.
+    BOOL _chipDragRefused;
     BOOL _closeClicked;
+    // Covers the whole bar, to learn when the pointer leaves it or moves
+    // over it.
+    NSTrackingArea *_pointerTrackingArea;
+    // systemUptime when the pointer last entered or moved over the bar, or 0.
+    NSTimeInterval _lastPointerMoveTime;
+    // Whether pointerIdleTimerDidFire is scheduled. Moves, clicks, drags, and
+    // scrolls over the bar all count as the pointer moving.
+    BOOL _pointerIdleTimerScheduled;
 
     // iTerm2 additions
     NSUInteger _modifier;
@@ -307,6 +347,7 @@ static const NSTimeInterval PSMTabBarSpringLoadingDelay = 0.6;
     if (self) {
         // Initialization
         _cells = [[NSMutableArray alloc] initWithCapacity:10];
+        _multiSelection = [[iTermTabMultiSelection alloc] init];
         _animationTimer = nil;
         const CGFloat defaultHeight = 24;
         _height = defaultHeight;
@@ -451,6 +492,19 @@ static const NSTimeInterval PSMTabBarSpringLoadingDelay = 0.6;
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [_topAccessoryView release];
+    [_searchHighlightQuery release];
+    [_displayOrder release];
+    [_pointerIsHoldingTabsForTesting release];
+    [_pointerIsInsideForTesting release];
+    [_windowIsKeyForTesting release];
+    [_pressedMouseButtonsForTesting release];
+    [_pointerClockForTesting release];
+    [_pointerIdleTimerSchedulerForTesting release];
+    if (_pointerTrackingArea) {
+        [self removeTrackingArea:_pointerTrackingArea];
+        [_pointerTrackingArea release];
+    }
     [NSObject cancelPreviousPerformRequestsWithTarget:self
                                              selector:@selector(springLoadingTimerDidFire)
                                                object:nil];
@@ -472,6 +526,7 @@ static const NSTimeInterval PSMTabBarSpringLoadingDelay = 0.6;
     [_overflowPopUpButton release];
     [_cells release];
     [_tabView release];
+    [_multiSelection release];
     [_preDragSelectedTabViewItem release];
     [_addTabButton release];
     [partnerView release];
@@ -501,6 +556,9 @@ static const NSTimeInterval PSMTabBarSpringLoadingDelay = 0.6;
             [_animationTimer invalidate];
             _animationTimer = nil;
         }
+        // The pending idle check retains self too, and a pointer in a
+        // closed window isn't holding anything.
+        [self cancelPointerIdleTimer];
     }
 }
 
@@ -625,6 +683,7 @@ static const NSTimeInterval PSMTabBarSpringLoadingDelay = 0.6;
 - (void)setOrientation:(PSMTabBarOrientation)value {
     PSMTabBarOrientation lastOrientation = _orientation;
     _orientation = value;
+    [self layoutTopAccessoryView];
 
     if (_tabBarWidth < 10) {
         _tabBarWidth = 120;
@@ -728,6 +787,19 @@ static const NSTimeInterval PSMTabBarSpringLoadingDelay = 0.6;
     return NO;
 }
 
+// The last cell that occupies space in the bar. A member of a collapsed group
+// is hidden and gets a zero-size frame at its chip's origin, so when the group
+// ends the bar, measuring from it would put the end of the bar at the start of
+// the chip, and a click on the chip would drag the window instead.
+- (PSMTabBarCell *)lastCellTakingUpSpace {
+    for (PSMTabBarCell *cell in [_cells reverseObjectEnumerator]) {
+        if (!cell.isCollapsedHidden) {
+            return cell;
+        }
+    }
+    return nil;
+}
+
 - (BOOL)wantsMouseDownAtPoint:(NSPoint)point {
     if ([self orientation] == PSMTabBarHorizontalOrientation) {
         if ([self pointIsInEdgeDragArea:point]) {
@@ -736,7 +808,7 @@ static const NSTimeInterval PSMTabBarSpringLoadingDelay = 0.6;
         if (point.x < self.insets.left) {
             return NO;
         }
-        PSMTabBarCell *lastCell = _cells.lastObject;
+        PSMTabBarCell *lastCell = [self lastCellTakingUpSpace];
         if (!lastCell) {
             return NO;
         }
@@ -749,7 +821,7 @@ static const NSTimeInterval PSMTabBarSpringLoadingDelay = 0.6;
         if (point.y < self.insets.top) {
             return NO;
         }
-        PSMTabBarCell *lastCell = _cells.lastObject;
+        PSMTabBarCell *lastCell = [self lastCellTakingUpSpace];
         if (!lastCell) {
             return NO;
         }
@@ -806,6 +878,28 @@ static NSString *PSMSmartTruncationPrefix(NSString *title, NSInteger length) {
     return [title substringWithRange:NSMakeRange(start, MIN((NSUInteger)length, remaining))];
 }
 
+static NSInteger const kPSMSmartTruncationPrefixOrSuffixLength = 5;
+
+// What smart truncation counts for one title: its prefix, its suffix, and its suffix ignoring a
+// trailing parenthetical (NSNull if it has none). Empty for a title too short to count.
+- (NSArray *)smartTruncationKeyForTitle:(NSString *)title {
+    const NSInteger length = kPSMSmartTruncationPrefixOrSuffixLength;
+    if (title.length < length) {
+        return @[];
+    }
+    NSString *prefix = PSMSmartTruncationPrefix(title, length);
+    NSString *suffix = [title substringFromIndex:(NSInteger)title.length - length];
+    id suffixIgnoringParenthesizedPart = [NSNull null];
+    if (self.ignoreTrailingParentheticalsForSmartTruncation && [title hasSuffix:@")"]) {
+        NSInteger openParen = [title rangeOfString:@" (" options:NSBackwardsSearch].location;
+        if (openParen != NSNotFound && openParen > length) {
+            suffixIgnoringParenthesizedPart = [title substringWithRange:NSMakeRange(openParen - length, length)];
+        }
+    }
+    return @[ prefix, suffix, suffixIgnoringParenthesizedPart ];
+}
+
+// Also records on each cell what it counted, for -smartTruncationMayHaveChangedForCell:.
 - (NSLineBreakMode)truncationStyle {
     if (_cells.count <= 1 || !self.smartTruncation) {
         return NSLineBreakByTruncatingTail;
@@ -813,29 +907,21 @@ static NSString *PSMSmartTruncationPrefix(NSString *title, NSInteger length) {
     NSCountedSet *prefixCounts = [[[NSCountedSet alloc] init] autorelease];
     NSCountedSet *suffixCounts = [[[NSCountedSet alloc] init] autorelease];
     NSCountedSet *suffixIgnoringParenthesizedPartCounts = [[[NSCountedSet alloc] init] autorelease];
-    NSMutableSet *uniqueTitles = [NSMutableSet set];
-    static NSInteger const kPrefixOrSuffixLength = 5;
+    BOOL anyCounted = NO;
     for (PSMTabBarCell *cell in _cells) {
-        NSString *title = [cell title];
-        if (title.length < kPrefixOrSuffixLength) {
+        NSArray *key = [self smartTruncationKeyForTitle:[cell title]];
+        cell.smartTruncationKey = key;
+        if (key.count == 0) {
             continue;
         }
-        [uniqueTitles addObject:title];
-        NSString *prefix = PSMSmartTruncationPrefix(title, kPrefixOrSuffixLength);
-        NSString *suffix = [title substringFromIndex:(NSInteger)title.length - kPrefixOrSuffixLength];
-        
-        [prefixCounts addObject:prefix];
-        [suffixCounts addObject:suffix];
-
-        if (self.ignoreTrailingParentheticalsForSmartTruncation && [title hasSuffix:@")"]) {
-            NSInteger openParen = [title rangeOfString:@" (" options:NSBackwardsSearch].location;
-            if (openParen != NSNotFound && openParen > kPrefixOrSuffixLength) {
-                suffix = [title substringWithRange:NSMakeRange(openParen - kPrefixOrSuffixLength, kPrefixOrSuffixLength)];
-                [suffixIgnoringParenthesizedPartCounts addObject:suffix];
-            }
+        anyCounted = YES;
+        [prefixCounts addObject:key[0]];
+        [suffixCounts addObject:key[1]];
+        if (key[2] != [NSNull null]) {
+            [suffixIgnoringParenthesizedPartCounts addObject:key[2]];
         }
     }
-    if (uniqueTitles.count == 0) {
+    if (!anyCounted) {
         return NSLineBreakByTruncatingTail;
     }
 
@@ -846,6 +932,18 @@ static NSString *PSMSmartTruncationPrefix(NSString *title, NSInteger length) {
     } else {
         return NSLineBreakByTruncatingHead;
     }
+}
+
+// Recounting every tab is slow with many tabs, and a title that animates changes often, usually
+// without changing what smart truncation counts.
+- (BOOL)smartTruncationMayHaveChangedForCell:(PSMTabBarCell *)cell {
+    if (!self.smartTruncation) {
+        return NO;
+    }
+    if (cell.smartTruncationKey && [cell.smartTruncationKey isEqual:[self smartTruncationKeyForTitle:[cell title]]]) {
+        return NO;
+    }
+    return cell.truncationStyle != [self truncationStyle];
 }
 
 - (void)addTabViewItem:(NSTabViewItem *)item atIndex:(NSUInteger)i {
@@ -872,8 +970,10 @@ static NSString *PSMSmartTruncationPrefix(NSString *title, NSInteger length) {
     // unbind
     [cell unbind:@"title"];
 
-    // remove indicator
-    if ([[self subviews] containsObject:[cell indicator]]) {
+    // remove indicator. A placeholder cell has none. -containsObject: is declared nonnull and
+    // returns NO for nil.
+    PSMProgressIndicator *indicator = [cell indicator];
+    if (indicator && [[self subviews] containsObject:indicator]) {
         [[cell indicator] setDelegate:nil];
         [[cell indicator] removeFromSuperview];
     }
@@ -1252,6 +1352,72 @@ static CAShapeLayer *PSMMaskShapeForPath(NSBezierPath *path, NSRect subviewFrame
 // -- and intentionally do not funnel through here.)
 - (BOOL)cellIsDrawnInBar:(PSMTabBarCell *)cell {
     return ![cell isInOverflowMenu] && ![cell isCollapsedHidden];
+}
+
+// Whether changing the title or icon of a cell could move any cell or show somewhere other than in
+// the cell itself.
+- (BOOL)layoutDependsOnContentsOfCell:(PSMTabBarCell *)cell {
+    if (cell.isInOverflowMenu) {
+        // The overflow menu's items are built from titles during layout.
+        return YES;
+    }
+    if (cell.isCollapsedHidden) {
+        // Its collapsed group's chip may show its contents, but they don't change the chip's size.
+        // Smart truncation counts hidden tabs too, though.
+        return [self smartTruncationMayHaveChangedForCell:cell];
+    }
+    if (NSIsEmptyRect(cell.frame)) {
+        // Not laid out yet.
+        return YES;
+    }
+    if (_orientation == PSMTabBarHorizontalOrientation && self.sizeCellsToFit) {
+        return YES;
+    }
+    // A rename can change which end of every title the bar truncates.
+    if ([self smartTruncationMayHaveChangedForCell:cell]) {
+        return YES;
+    }
+    PSMProgressIndicator *indicator = [cell indicator];
+    if (!indicator.isHidden && !_hideIndicators) {
+        const NSRect frame = [cell indicatorRectForFrame:cell.frame];
+        if (indicator.superview == self) {
+            // A spinner keeps its old frame if the tab moves while the spinner is hidden.
+            if (!NSEqualRects(indicator.frame, frame)) {
+                return YES;
+            }
+        } else if (!NSIsEmptyRect([self visiblePartOfAccessoryFrame:frame ofCell:cell])) {
+            // A missing spinner needs layout only if it would be in view.
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (void)redrawCell:(PSMTabBarCell *)cell {
+    if ([_cells containsObject:cell] && [self cellIsDrawnInBar:cell] && !NSIsEmptyRect(cell.frame)) {
+        [self setNeedsDisplayInRect:[_style dirtyFrameForCell:cell]];
+    } else {
+        // A collapsed group's chip may show it, or it isn't laid out yet.
+        [self setNeedsDisplay:YES];
+    }
+}
+
+// NSCell calls these when its value changes. NSControl redraws all of itself, but a tab bar only
+// needs to redraw the one tab.
+- (void)updateCell:(NSCell *)cell {
+    if ([cell isKindOfClass:[PSMTabBarCell class]]) {
+        [self redrawCell:(PSMTabBarCell *)cell];
+    } else {
+        [super updateCell:cell];
+    }
+}
+
+- (void)updateCellInside:(NSCell *)cell {
+    if ([cell isKindOfClass:[PSMTabBarCell class]]) {
+        [self redrawCell:(PSMTabBarCell *)cell];
+    } else {
+        [super updateCellInside:cell];
+    }
 }
 
 - (void)dragWillExitTabBar {
@@ -1646,6 +1812,10 @@ static CAShapeLayer *PSMMaskShapeForPath(NSBezierPath *path, NSRect subviewFrame
               clipRect:rect
             horizontal:horizontalFlag
           withOverflow:_lainOutWithOverflow];
+    if (!NSIsEmptyRect(rect)) {
+        [self drawSectionHeadingsInRect:rect];
+    }
+    [self drawMultiSelectionHighlights];
     [self drawPreviewedTabOutline];
     if (needClip) {
         [NSGraphicsContext restoreGraphicsState];
@@ -1671,12 +1841,276 @@ static CAShapeLayer *PSMMaskShapeForPath(NSBezierPath *path, NSRect subviewFrame
 #endif
 }
 
+#pragma mark - Section headings
+
+- (void)setHasSectionHeadings:(BOOL)hasSectionHeadings {
+    if (hasSectionHeadings == _hasSectionHeadings) {
+        return;
+    }
+    _hasSectionHeadings = hasSectionHeadings;
+    [self setNeedsDisplay:YES];
+}
+
+// One line of heading text with room above and below. It doesn't depend on
+// the tabs' height, so a heading stays a label even over tall rich tabs.
+- (CGFloat)sectionHeadingHeight {
+    return self.sectionHeadingLineHeight + 10;
+}
+
+- (CGFloat)sectionHeadingLineHeight {
+    NSFont *font = [self sectionHeadingFontWithWeight:NSFontWeightSemibold];
+    return ceil(font.ascender - font.descender + font.leading);
+}
+
+- (CGFloat)sectionTabIndent {
+    const CGFloat gap = [_style respondsToSelector:@selector(sectionGuideGap)] ? MAX(0, [_style sectionGuideGap]) : 0;
+    return self.sectionGuideOffset + gap;
+}
+
+- (CGFloat)sectionGuideOffset {
+    return 12;
+}
+
+// The tab titles' size: a tab with rich content draws its title as its first
+// line, scaled. Lines' sizes are the same for every tab, so the first tab
+// with lines tells.
+- (CGFloat)sectionHeadingFontSize {
+    NSFont *baseFont = [NSFont systemFontOfSize:_style.fontSize];
+    for (PSMTabBarCell *cell in _cells) {
+        if ([cell isTabGroupChip]) {
+            continue;
+        }
+        id identifier = [(NSTabViewItem *)[cell representedObject] identifier];
+        if (![identifier respondsToSelector:@selector(psmTabRichLines)]) {
+            continue;
+        }
+        PSMTabRichLine *title = [[identifier psmTabRichLines] firstObject];
+        if (title) {
+            return [PSMTabRichContentRenderer fontForLine:title baseFont:baseFont].pointSize;
+        }
+    }
+    return baseFont.pointSize;
+}
+
+- (NSFont *)sectionHeadingFontWithWeight:(NSFontWeight)weight {
+    return [NSFont systemFontOfSize:self.sectionHeadingFontSize weight:weight];
+}
+
+// The group for a chip that heads a section, or nil for a group's chip.
+- (id<PSMTabGroup>)sectionHeadingGroupForChip:(PSMTabBarCell *)chip {
+    if (![chip isTabGroupChip]) {
+        return nil;
+    }
+    return [self sectionHeadingGroupWithIdentifier:chip.tabGroupIdentifier];
+}
+
+// How far in a cell's frame is: a tab under a section heading in a vertical
+// bar is indented, and nothing else is.
+- (CGFloat)sectionIndentForCell:(PSMTabBarCell *)cell {
+    if ([self orientation] != PSMTabBarVerticalOrientation || ![self tabCellIsInSection:cell]) {
+        return 0;
+    }
+    return self.sectionTabIndent;
+}
+
+// Whether a tab is under a section heading.
+- (BOOL)tabCellIsInSection:(PSMTabBarCell *)cell {
+    return ![cell isTabGroupChip] && [self sectionHeadingGroupWithIdentifier:cell.tabGroupIdentifier] != nil;
+}
+
+- (id<PSMTabGroup>)sectionHeadingGroupWithIdentifier:(NSString *)gid {
+    if (!_hasSectionHeadings || gid.length == 0) {
+        return nil;
+    }
+    id<PSMTabGroup> group = [self.tabGroupDataSource tabGroupWithIdentifier:gid];
+    if ([group respondsToSelector:@selector(isSectionHeading)] && group.isSectionHeading) {
+        return group;
+    }
+    return nil;
+}
+
+// A heading reads as the parent of the tabs under it: its text starts over the
+// guide line that runs down their leading edge, then a faint rule goes to the
+// trailing edge. The detail before the name is dimmer, so a directory reads as
+// its path with its own name standing out. A long path loses its start, never
+// the name.
+- (void)drawSectionHeadingsInRect:(NSRect)dirtyRect {
+    // A drag's image capture draws without decorations, or only one group's.
+    if (!_hasSectionHeadings || self.suppressTabGroupRunDecoration || self.onlyTabGroupRunDecorationIdentifier) {
+        return;
+    }
+    const BOOL mainAndActive = (self.window.isMainWindow && NSApp.isActive);
+    NSColor *textColor = [_style textColorDefaultSelected:NO
+                                          backgroundColor:nil
+                                windowIsMainAndAppIsActive:mainAndActive];
+    NSColor *nameColor = [textColor colorWithAlphaComponent:textColor.alphaComponent * 0.8];
+    NSColor *dimColor = [textColor colorWithAlphaComponent:textColor.alphaComponent * 0.45];
+    NSColor *ruleColor = [textColor colorWithAlphaComponent:textColor.alphaComponent * 0.25];
+    NSColor *guideColor = [textColor colorWithAlphaComponent:textColor.alphaComponent * 0.35];
+    NSFont *nameFont = [self sectionHeadingFontWithWeight:NSFontWeightSemibold];
+    NSMutableParagraphStyle *paragraph = [[[NSMutableParagraphStyle alloc] init] autorelease];
+    paragraph.lineBreakMode = NSLineBreakByTruncatingHead;
+    NSDictionary *nameAttributes = @{
+        NSFontAttributeName: nameFont,
+        NSForegroundColorAttributeName: nameColor,
+        NSParagraphStyleAttributeName: paragraph
+    };
+    NSDictionary *detailAttributes = @{
+        NSFontAttributeName: [self sectionHeadingFontWithWeight:NSFontWeightRegular],
+        NSForegroundColorAttributeName: dimColor,
+        NSParagraphStyleAttributeName: paragraph
+    };
+    [self fillSectionBackgroundsInRect:dirtyRect];
+    const CGFloat hairline = 1.0 / MAX(1, self.window.backingScaleFactor);
+    const CGFloat guideOffset = self.sectionGuideOffset;
+    const CGFloat trailing = 10;
+    const CGFloat textGap = 8;
+    for (PSMTabBarCell *cell in [self cells]) {
+        if (![self cellIsDrawnInBar:cell] || NSIsEmptyRect(cell.frame)) {
+            continue;
+        }
+        const NSRect frame = cell.frame;
+        if (!NSIntersectsRect(frame, dirtyRect)) {
+            continue;
+        }
+        id<PSMTabGroup> group = [self sectionHeadingGroupForChip:cell];
+        if (!group) {
+            continue;
+        }
+        // The guide line's x, so the line drops from under the text.
+        const CGFloat textX = NSMinX(frame) + guideOffset;
+        const CGFloat midY = round(NSMidY(frame));
+        NSMutableAttributedString *text = [[[NSMutableAttributedString alloc] init] autorelease];
+        NSString *detail = [group respondsToSelector:@selector(detail)] ? group.detail : nil;
+        if (detail.length > 0) {
+            [text appendAttributedString:[[[NSAttributedString alloc] initWithString:detail
+                                                                          attributes:detailAttributes] autorelease]];
+        }
+        [text appendAttributedString:[[[NSAttributedString alloc] initWithString:group.name ?: @""
+                                                                      attributes:nameAttributes] autorelease]];
+        const CGFloat available = MAX(0, NSMaxX(frame) - trailing - textX);
+        const NSSize textSize = [text size];
+        const CGFloat lineHeight = ceil(textSize.height);
+        const NSRect textRect = NSMakeRect(textX,
+                                           round(NSMidY(frame) - lineHeight / 2),
+                                           available,
+                                           lineHeight);
+        [text drawWithRect:textRect options:NSStringDrawingUsesLineFragmentOrigin];
+
+        // The rule after the text, if there's room for one worth drawing.
+        const CGFloat ruleMinX = textX + ceil(MIN(textSize.width, available)) + textGap;
+        const CGFloat ruleMaxX = NSMaxX(frame) - trailing;
+        if (ruleMaxX - ruleMinX >= 8) {
+            [ruleColor set];
+            NSRectFillUsingOperation(NSMakeRect(ruleMinX, midY, ruleMaxX - ruleMinX, hairline),
+                                     NSCompositingOperationSourceOver);
+        }
+    }
+    [self drawSectionGuidesInRect:dirtyRect color:guideColor];
+}
+
+// Has the style fill each heading, and the strip beside each indented tab,
+// down to the next cell, if it wants to.
+- (void)fillSectionBackgroundsInRect:(NSRect)dirtyRect {
+    if (![_style respondsToSelector:@selector(drawSectionBackgroundInRect:)]) {
+        return;
+    }
+    NSArray<PSMTabBarCell *> *cells = [[self cells] filteredArrayUsingBlock:^BOOL(PSMTabBarCell *cell) {
+        return [self cellIsDrawnInBar:cell] && !NSIsEmptyRect(cell.frame);
+    }];
+    CGFloat headingMinX = 0;
+    for (NSUInteger i = 0; i < cells.count; i++) {
+        PSMTabBarCell *cell = cells[i];
+        const NSRect frame = cell.frame;
+        const CGFloat bottom = (i + 1 < cells.count) ? NSMinY(cells[i + 1].frame) : NSMaxY(frame);
+        NSRect fill = NSZeroRect;
+        if ([self sectionHeadingGroupForChip:cell]) {
+            headingMinX = NSMinX(frame);
+            fill = NSMakeRect(NSMinX(frame), NSMinY(frame), NSWidth(frame), bottom - NSMinY(frame));
+        } else if ([self tabCellIsInSection:cell]) {
+            // A point past the tab's edge, where the guide is drawn: a tab's
+            // background can start a point in (Minimal's does), and the bar's
+            // background showing there would make the guide look uneven.
+            // A colored tab fills its whole frame, so leave it alone.
+            const CGFloat overlap = cell.tabColor ? 0 : 1;
+            fill = NSMakeRect(headingMinX, NSMinY(frame), NSMinX(frame) - headingMinX + overlap, bottom - NSMinY(frame));
+        }
+        fill = NSIntersectionRect(fill, dirtyRect);
+        if (!NSIsEmptyRect(fill)) {
+            [_style drawSectionBackgroundInRect:fill];
+        }
+    }
+}
+
+// A line down the leading edge of each section's tabs, from just under its
+// heading's text to the bottom of its last tab. The selected tab's stretch
+// is drawn thicker in the accent color, unless the style says not to.
+- (void)drawSectionGuidesInRect:(NSRect)dirtyRect color:(NSColor *)color {
+    const CGFloat guideWidth = 1;
+    const CGFloat selectedWidth = 2;
+    const BOOL marksSelection = (![_style respondsToSelector:@selector(sectionGuideMarksSelectedTab)] ||
+                                 [_style sectionGuideMarksSelectedTab]);
+    NSTabViewItem *selectedItem = marksSelection ? [_tabView selectedTabViewItem] : nil;
+    // The section being walked: where its guide is and how far it goes.
+    BOOL inSection = NO;
+    CGFloat guideX = 0;
+    CGFloat top = 0;
+    CGFloat bottom = 0;
+    NSRect selectedFrame = NSZeroRect;
+    NSArray<PSMTabBarCell *> *cells = [self cells];
+    for (NSUInteger i = 0; i <= cells.count; i++) {
+        PSMTabBarCell *cell = i < cells.count ? cells[i] : nil;
+        if (cell && (![self cellIsDrawnInBar:cell] || NSIsEmptyRect(cell.frame))) {
+            continue;
+        }
+        if (cell && inSection && [self tabCellIsInSection:cell]) {
+            bottom = NSMaxY(cell.frame);
+            if ([cell.representedObject isEqual:selectedItem]) {
+                selectedFrame = cell.frame;
+            }
+            continue;
+        }
+        // The section ended: draw its guide.
+        if (inSection && bottom > top) {
+            const NSRect guide = NSMakeRect(guideX, top, selectedWidth, bottom - top);
+            if (NSIntersectsRect(guide, dirtyRect)) {
+                [color set];
+                NSRectFillUsingOperation(NSMakeRect(guideX, top, guideWidth, bottom - top),
+                                         NSCompositingOperationSourceOver);
+                if (!NSIsEmptyRect(selectedFrame)) {
+                    [[NSColor controlAccentColor] set];
+                    NSRectFillUsingOperation(NSMakeRect(guideX,
+                                                        NSMinY(selectedFrame),
+                                                        selectedWidth,
+                                                        NSHeight(selectedFrame)),
+                                             NSCompositingOperationSourceOver);
+                }
+            }
+        }
+        inSection = NO;
+        selectedFrame = NSZeroRect;
+        if (cell && [self sectionHeadingGroupForChip:cell]) {
+            inSection = YES;
+            guideX = NSMinX(cell.frame) + self.sectionGuideOffset;
+            // The text is one line, centered, so this starts 2 under it.
+            // Not from the frame's bottom, which some styles shorten.
+            top = round(NSMidY(cell.frame) + self.sectionHeadingLineHeight / 2) + 2;
+            bottom = top;
+        }
+    }
+}
+
 - (void)moveTabAtIndex:(NSInteger)sourceIndex toIndex:(NSInteger)destIndex
 {
     DLog(@"moveTabAtIndex:%@ toIndex:%@ tabViewItems=%@ cells=%@",
          @(sourceIndex), @(destIndex), @(_tabView.numberOfTabViewItems), _cells);
     NSTabViewItem *theItem = [_tabView tabViewItemAtIndex:sourceIndex];
     BOOL reselect = ([_tabView selectedTabViewItem] == theItem);
+
+    // Moving one tab would leave the rest of a multiple selection behind (or,
+    // for the active tab, end it as a side effect of reselecting it), so any
+    // move ends the selection, as a drag does.
+    [self clearTabMultiSelection];
 
     id<NSTabViewDelegate> tempDelegate = [_tabView delegate];
     [_tabView setDelegate:nil];
@@ -1726,6 +2160,7 @@ static CAShapeLayer *PSMMaskShapeForPath(NSBezierPath *path, NSRect subviewFrame
 
 - (void)setFrame:(NSRect)frame {
     [super setFrame:frame];
+    [self layoutTopAccessoryView];
     // A resize moves the trailing edge of the scroll region, so accessories need re-clipping against
     // it rather than waiting for the next -update:. The cells have NOT been laid out for the new size
     // yet, though -- that happens in the -_setupCells: to come -- so an accessory that measures as
@@ -1734,6 +2169,60 @@ static CAShapeLayer *PSMMaskShapeForPath(NSBezierPath *path, NSRect subviewFrame
     // -_setupCells: can undo.
     [self syncTabProgressBars];
     [self clipAccessoriesToScrollRegionRemovingInvisible:NO];
+}
+
+#pragma mark - Top accessory
+
+- (void)setInsets:(NSEdgeInsets)insets {
+    _insets = insets;
+    [self layoutTopAccessoryView];
+}
+
+- (void)setTopAccessoryView:(NSView *)view {
+    if (view == _topAccessoryView) {
+        return;
+    }
+    [_topAccessoryView removeFromSuperview];
+    [_topAccessoryView release];
+    _topAccessoryView = [view retain];
+    if (view) {
+        [self addSubview:view];
+    }
+    [self layoutTopAccessoryView];
+}
+
+- (void)setSearchHighlightQuery:(NSString *)query {
+    // _searchHighlightQuery is nil while no search is going on. -isEqualToString: is declared
+    // nonnull and returns NO for nil.
+    if (query == _searchHighlightQuery ||
+        (_searchHighlightQuery && [query isEqualToString:_searchHighlightQuery])) {
+        return;
+    }
+    [_searchHighlightQuery release];
+    _searchHighlightQuery = [query copy];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)setTopAccessoryBandHeight:(CGFloat)height {
+    _topAccessoryBandHeight = height;
+    [self layoutTopAccessoryView];
+}
+
+- (void)layoutTopAccessoryView {
+    if (!_topAccessoryView) {
+        return;
+    }
+    _topAccessoryView.hidden = (_orientation != PSMTabBarVerticalOrientation);
+    if (_topAccessoryView.hidden) {
+        return;
+    }
+    const CGFloat margin = 8;
+    const CGFloat height = NSHeight(_topAccessoryView.frame);
+    const CGFloat bandTop = _insets.top - _topAccessoryBandHeight;
+    _topAccessoryView.frame = NSMakeRect(_insets.left + margin,
+                                         bandTop + round((_topAccessoryBandHeight - height) / 2.0),
+                                         MAX(0, NSWidth(self.bounds) - _insets.left - _insets.right - 2 * margin),
+                                         height);
 }
 
 #pragma mark - Scrollable tab bar
@@ -1774,8 +2263,8 @@ static CAShapeLayer *PSMMaskShapeForPath(NSBezierPath *path, NSRect subviewFrame
     return [self frame].size.width - rightMargin;
 }
 
-// Height of one vertical cell. Every cell in a vertical bar is the same height. (Horizontal cells have
-// variable widths, so there is no equivalent.)
+// Height of one vertical tab cell. Every tab in a vertical bar is the same height; a group header can be
+// shorter (see -heightOfTabGroupChipCell:). (Horizontal cells have variable widths, so there is no equivalent.)
 - (CGFloat)verticalCellHeight {
     return [self genericCellRectWithOverflow:_showAddTabButton].size.height;
 }
@@ -1807,6 +2296,7 @@ static CAShapeLayer *PSMMaskShapeForPath(NSBezierPath *path, NSRect subviewFrame
 }
 
 - (void)scrollWheel:(NSEvent *)event {
+    [self pointerDidMove];
     if (![self tabBarIsScrollable] || [self maximumScrollOffset] <= 0) {
         // Not scrollable, or everything fits: let the event go on to whatever is behind us.
         [super scrollWheel:event];
@@ -1819,11 +2309,11 @@ static CAShapeLayer *PSMMaskShapeForPath(NSBezierPath *path, NSRect subviewFrame
         delta = event.scrollingDeltaY;
         lineStep = [self verticalCellHeight];
     } else {
-        // A horizontal bar scrolls on a trackpad horizontal swipe or a shift+vertical wheel. A plain
-        // vertical wheel is left for whatever is behind us.
+        // A horizontal bar scrolls on a horizontal swipe or on a vertical wheel, so a mouse with only a
+        // vertical wheel can reach tabs past the edge.
         if (event.scrollingDeltaX != 0) {
             delta = event.scrollingDeltaX;
-        } else if ((event.modifierFlags & NSEventModifierFlagShift) && event.scrollingDeltaY != 0) {
+        } else if (event.scrollingDeltaY != 0) {
             delta = event.scrollingDeltaY;
         } else {
             [super scrollWheel:event];
@@ -1859,7 +2349,8 @@ static CAShapeLayer *PSMMaskShapeForPath(NSBezierPath *path, NSRect subviewFrame
     const NSInteger index = [_cells indexOfObjectPassingTest:^BOOL(PSMTabBarCell *cell, NSUInteger i, BOOL *stop) {
         return [[cell representedObject] isEqualTo:[self->_tabView selectedTabViewItem]];
     }];
-    if (index == NSNotFound) {
+    // A hidden tab, as during a search, has no place to scroll to.
+    if (index == NSNotFound || [[_cells objectAtIndex:index] isCollapsedHidden]) {
         return;
     }
     const BOOL vertical = [self isVerticalOrientation];
@@ -2109,11 +2600,12 @@ static CAShapeLayer *PSMMaskShapeForPath(NSBezierPath *path, NSRect subviewFrame
             // clip), so nothing lands in the overflow menu -- the scroll wheel reaches them instead.
             // Group chip cells are short; everything else uses the tab height.
             CGFloat totalHeight = 0;
-            for (PSMTabBarCell *cell in _cells) {
+            for (int i = 0; i < cellCount; ++i) {
+                PSMTabBarCell *cell = _cells[i];
                 if (cell.isCollapsedHidden) {
                     continue;  // hidden by a collapsed group: no height
                 }
-                totalHeight += cell.isTabGroupChip ? [self heightOfTabGroupChipCell:cell] : tabHeight;
+                totalHeight += cell.isTabGroupChip ? [self heightOfTabGroupChipCellAtIndex:i] : tabHeight;
             }
             _scrollContentExtent = [[self style] topMarginForTabBarControl] + totalHeight;
             [self clampScrollOffset];
@@ -2123,7 +2615,7 @@ static CAShapeLayer *PSMMaskShapeForPath(NSBezierPath *path, NSRect subviewFrame
                 if (_cells[i].isCollapsedHidden) {
                     continue;  // zero height: keep this origin but don't advance
                 }
-                currentOrigin += _cells[i].isTabGroupChip ? [self heightOfTabGroupChipCell:_cells[i]] : tabHeight;
+                currentOrigin += _cells[i].isTabGroupChip ? [self heightOfTabGroupChipCellAtIndex:i] : tabHeight;
             }
         } else {
             for (int i = 0; i < cellCount; ++i) {
@@ -2132,7 +2624,7 @@ static CAShapeLayer *PSMMaskShapeForPath(NSBezierPath *path, NSRect subviewFrame
                     [newOrigins addObject:@(currentOrigin)];
                     continue;
                 }
-                const CGFloat h = _cells[i].isTabGroupChip ? [self heightOfTabGroupChipCell:_cells[i]] : tabHeight;
+                const CGFloat h = _cells[i].isTabGroupChip ? [self heightOfTabGroupChipCellAtIndex:i] : tabHeight;
                 if (currentOrigin + h <= [self frame].size.height) {
                     [newOrigins addObject:@(currentOrigin)];
                     currentOrigin += h;
@@ -2144,13 +2636,10 @@ static CAShapeLayer *PSMMaskShapeForPath(NSBezierPath *path, NSRect subviewFrame
                     // currentOrigin and overlap the overflow control): pop past any
                     // trailing collapsed members to the last real origin.
                     if ([newOrigins count] > 0 && [self frame].size.height - currentOrigin < h) {
-                        while (newOrigins.count > 0 &&
-                               _cells[newOrigins.count - 1].isCollapsedHidden) {
-                            [newOrigins removeLastObject];
-                        }
-                        if (newOrigins.count > 0) {
-                            [newOrigins removeLastObject];
-                        }
+                        [PSMTabBarControl reclaimRowForOverflowButtonInOrigins:newOrigins
+                                                                           end:currentOrigin
+                                                                     available:[self frame].size.height
+                                                                     rowHeight:tabHeight];
                     }
                     break;
                 }
@@ -2462,9 +2951,18 @@ static CGFloat PSMCollapseEase(CGFloat t) {
 // Vertical collapse/expand. A vertical bar's cells are a uniform-width column
 // stacked by origin; only the member heights change. -adjustedCellRect: would
 // clobber a partial height, so the frames are set directly here (no tracking
-// rects -- a full layout at -finish restores them). No chip-width delta exists
-// (the vertical chip is always one tab row tall), so this is a straight height
+// rects -- a full layout at -finish restores them). Chips interpolate too: a
+// collapsed chip showing rich content lines is taller than an expanded one (see
+// -heightOfTabGroupChipCell:collapsed:). It's still a straight height
 // interpolation with no first-member remap.
+// The x and width the settled layout gives a vertical bar's rows before any
+// is indented under a section heading.
+- (NSRect)unindentedVerticalRow {
+    const NSRect generic = [self genericCellRectWithOverflow:_showAddTabButton];
+    return [_style adjustedCellRect:NSMakeRect(0, 0, NSWidth(self.frame), NSHeight(generic))
+                            generic:generic];
+}
+
 - (void)startVerticalCollapseAnimation {
     if (_animationTimer) {
         [_animationTimer invalidate];
@@ -2476,13 +2974,15 @@ static CGFloat PSMCollapseEase(CGFloat t) {
     // shorter than the slot advance. That difference is the inter-cell divider gap
     // the settled layout leaves; matching it keeps static cells perfectly still
     // and makes the finish seam-free.
-    CGFloat refX = 0;
-    CGFloat refW = NSWidth(self.frame);
+    // Where an unindented row goes, worked out as the settled layout does
+    // rather than from a tab, which may be indented under a section heading.
+    // Each row is indented as it's laid out.
+    const NSRect row = [self unindentedVerticalRow];
+    const CGFloat refX = NSMinX(row);
+    const CGFloat refW = NSWidth(row);
     CGFloat refDrawnH = tabHeight;
     const NSRect refCell = [PSMTabBarControl firstFullSizeTabCellFrameInCells:_cells];
     if (!NSIsEmptyRect(refCell)) {
-        refX = NSMinX(refCell);
-        refW = NSWidth(refCell);
         refDrawnH = NSHeight(refCell);
     }
     _collapseVerticalGap = MAX(0.0, tabHeight - refDrawnH);
@@ -2494,10 +2994,21 @@ static CGFloat PSMCollapseEase(CGFloat t) {
     // slot minus the divider gap.
     NSMutableArray<NSNumber *> *start = [NSMutableArray arrayWithCapacity:_cells.count];
     NSMutableArray<NSNumber *> *target = [NSMutableArray arrayWithCapacity:_cells.count];
-    for (PSMTabBarCell *cell in _cells) {
-        const CGFloat fullSlot = cell.isTabGroupChip ? [self heightOfTabGroupChipCell:cell] : tabHeight;
-        [start addObject:@((NSHeight(cell.frame) > 0) ? fullSlot : 0.0)];
-        [target addObject:@(cell.isCollapsedHidden ? 0.0 : fullSlot)];
+    for (NSInteger i = 0; i < (NSInteger)_cells.count; i++) {
+        PSMTabBarCell *cell = _cells[i];
+        if (cell.isTabGroupChip) {
+            // A collapsed chip can be taller than an expanded one (see
+            // -heightOfTabGroupChipCell:collapsed:), so it grows or shrinks
+            // too. Start from the slot it has now: its drawn height plus the
+            // divider gap.
+            const PSMTabGroupRun run = [self tabGroupRunAfterChipAtIndex:i];
+            const BOOL isCollapsed = run.memberCount > 0 && run.allCollapsed;
+            [start addObject:@((NSHeight(cell.frame) > 0) ? NSHeight(cell.frame) + _collapseVerticalGap : 0.0)];
+            [target addObject:@(cell.isCollapsedHidden ? 0.0 : [self heightOfTabGroupChipCell:cell collapsed:isCollapsed])];
+            continue;
+        }
+        [start addObject:@((NSHeight(cell.frame) > 0) ? tabHeight : 0.0)];
+        [target addObject:@(cell.isCollapsedHidden ? 0.0 : tabHeight)];
     }
     [_collapseStartWidths release];
     _collapseStartWidths = [start copy];
@@ -2544,7 +3055,18 @@ static CGFloat PSMCollapseEase(CGFloat t) {
         // cell one divider-gap shorter, so the settled frames are reproduced
         // exactly at the end and static cells never move.
         const CGFloat drawnH = MAX(0.0, slot - _collapseVerticalGap);
-        [_cells[i] setFrame:NSMakeRect(_collapseVerticalCellX, origin, _collapseVerticalCellWidth, drawnH)];
+        if (drawnH <= 0 && _cells[i].isCollapsedHidden) {
+            // Nothing left to show, as with members of groups that were
+            // already collapsed. Match the settled layout's empty frame so it
+            // doesn't look sized.
+            [_cells[i] setFrame:NSMakeRect(_collapseVerticalCellX, origin, 0, 0)];
+        } else {
+            const CGFloat indent = MIN([self sectionIndentForCell:_cells[i]], _collapseVerticalCellWidth);
+            [_cells[i] setFrame:NSMakeRect(_collapseVerticalCellX + indent,
+                                           origin,
+                                           _collapseVerticalCellWidth - indent,
+                                           drawnH)];
+        }
         origin += slot;
     }
     [self setNeedsDisplay:YES];
@@ -2637,7 +3159,7 @@ typedef struct {
     NSInteger memberCount;
     BOOL allCollapsed;   // every member is collapsed-hidden
     BOOL anyCollapsed;   // at least one member is collapsed-hidden
-    BOOL anySized;       // at least one member has a nonzero-width frame (mid-slide)
+    BOOL anySized;       // at least one member has a nonzero-size frame (mid-slide)
 } PSMTabGroupRun;
 
 - (PSMTabGroupRun)tabGroupRunAfterChipAtIndex:(NSInteger)chipIndex {
@@ -2672,7 +3194,7 @@ typedef struct {
         } else {
             run.allCollapsed = NO;
         }
-        if (NSWidth(c.frame) > 0) {
+        if (NSWidth(c.frame) > 0 && NSHeight(c.frame) > 0) {
             run.anySized = YES;
         }
     }
@@ -2707,9 +3229,59 @@ typedef struct {
     id<PSMTabGroup> group = [self.tabGroupDataSource tabGroupWithIdentifier:identifier];
     NSString *name = group ? group.name : @"";
     if (collapsed && memberCount > 0) {
-        return [self collapsedChipCellWidthForGroupName:name memberCount:memberCount nested:nested];
+        const CGFloat width = [self collapsedChipCellWidthForGroupName:name memberCount:memberCount nested:nested];
+        if (![self collapsedTabGroupChipsShowRichContent]) {
+            return width;
+        }
+        // The chip also shows its members' rich content lines, so it's sized
+        // like a tab. When tabs share one width, the layout gives the chip that
+        // width too (see -tabGroupChipSharesTabWidthAtIndex:), with this as its
+        // minimum. Otherwise it fits its lines.
+        if (!self.sizeCellsToFit) {
+            return width;
+        }
+        NSArray<PSMTabRichLine *> *lines = [self richLinesForTabGroupIdentifier:identifier];
+        if (lines.count == 0 || ![self.style respondsToSelector:@selector(tabGroupCollapsedChipWidthForRichLines:)]) {
+            return width;
+        }
+        const CGFloat linesWidth = [self.style tabGroupCollapsedChipWidthForRichLines:lines];
+        return MAX(width, MIN(linesWidth, self.cellMaxWidth));
     }
     return [self chipCellWidthForGroupName:name];
+}
+
+// Whether the chip at `index` takes the same width as a tab on a horizontal
+// bar: a collapsed chip showing rich content lines stands in for its tabs, so
+// when tabs share one width it gets that width too (at least its own), rather
+// than having a width reserved for it.
+- (BOOL)tabGroupChipSharesTabWidthAtIndex:(NSInteger)index {
+    if (self.sizeCellsToFit || ![_cells[index] isTabGroupChip] || ![self collapsedTabGroupChipsShowRichContent]) {
+        return NO;
+    }
+    const PSMTabGroupRun run = [self tabGroupRunAfterChipAtIndex:index];
+    return run.memberCount > 0 && run.allCollapsed;
+}
+
+- (CGFloat)settledWidthOfCollapsedTabGroupChipWithWidth:(CGFloat)width
+                                                  cells:(NSArray<PSMTabBarCell *> *)cells {
+    if (self.sizeCellsToFit || ![self collapsedTabGroupChipsShowRichContent]) {
+        return width;
+    }
+    // Tabs share one width, so any laid-out tab has it.
+    for (PSMTabBarCell *cell in cells) {
+        if (!cell.isTabGroupChip && !cell.isPlaceholder && !cell.isPinned && !cell.isCollapsedHidden &&
+            !cell.isInOverflowMenu && NSWidth(cell.frame) > 0) {
+            return MAX(width, NSWidth(cell.frame));
+        }
+    }
+    // None to copy, as in a bar of collapsed groups: use the committed layout's.
+    if (_lastSharedTabWidth > 0) {
+        return MAX(width, _lastSharedTabWidth);
+    }
+    if ([self tabBarIsScrollable]) {
+        return MAX(width, _scrollableTabWidth);
+    }
+    return width;
 }
 
 - (CGFloat)widthOfTabGroupChipCell:(PSMTabBarCell *)cell {
@@ -2805,16 +3377,87 @@ typedef struct {
     return chipWidth + perTab * (CGFloat)tabCount;
 }
 
+// Removes cells from the end of a vertical bar's origins until a full row is
+// free below them for the overflow button. Collapsed members have no height,
+// so removing one frees nothing; a group header can be shorter than a row.
+// `end` is where the last cell ends.
++ (void)reclaimRowForOverflowButtonInOrigins:(NSMutableArray<NSNumber *> *)origins
+                                         end:(CGFloat)end
+                                   available:(CGFloat)available
+                                   rowHeight:(CGFloat)rowHeight {
+    while (origins.count > 0 && available - end < rowHeight) {
+        end = origins.lastObject.doubleValue;
+        [origins removeLastObject];
+    }
+}
+
 // Height reserved for a group chip cell on a vertical bar (style-aware, like
 // -widthOfTabGroupChipCell: for horizontal).
 - (CGFloat)heightOfTabGroupChipCell:(PSMTabBarCell *)cell {
+    const NSInteger idx = [_cells indexOfObject:cell];
+    if (idx == NSNotFound) {
+        return [self heightOfTabGroupChipCell:cell collapsed:NO];
+    }
+    return [self heightOfTabGroupChipCellAtIndex:idx];
+}
+
+// Index-based so layout loops, which have the index in hand, don't rescan.
+- (CGFloat)heightOfTabGroupChipCellAtIndex:(NSInteger)index {
+    const PSMTabGroupRun run = [self tabGroupRunAfterChipAtIndex:index];
+    return [self heightOfTabGroupChipCell:_cells[index]
+                                collapsed:(run.memberCount > 0 && run.allCollapsed)];
+}
+
+// Whether collapsed groups' chips show their members' rich content lines.
+- (BOOL)collapsedTabGroupChipsShowRichContent {
+    id<PSMTabGroupDataSource> dataSource = self.tabGroupDataSource;
+    if (![dataSource respondsToSelector:@selector(tabGroupsShowRichContent)] ||
+        ![dataSource tabGroupsShowRichContent]) {
+        return NO;
+    }
+    // A style can draw a collapsed chip without them, at its usual size.
+    return (![self.style respondsToSelector:@selector(showsRichContentOnCollapsedTabGroupChips)] ||
+            [self.style showsRichContentOnCollapsedTabGroupChips]);
+}
+
+- (CGFloat)heightOfTabGroupChipCell:(PSMTabBarCell *)cell collapsed:(BOOL)collapsed {
+    if ([self sectionHeadingGroupForChip:cell]) {
+        return self.sectionHeadingHeight;
+    }
+    // A collapsed chip showing its members' rich content lines below its name
+    // takes a whole row, like the tabs it stands for.
+    if (collapsed && [self collapsedTabGroupChipsShowRichContent]) {
+        // Taller, if the style's name band and the lines need more room than
+        // a tab's height (which counts the title and subtitle lines the chip
+        // doesn't show) leaves.
+        // The lines' text doesn't affect the height, so size with lines that
+        // describe the layout rather than combining the members' content.
+        const CGFloat row = [self verticalCellHeight];
+        id<PSMTabGroupDataSource> dataSource = self.tabGroupDataSource;
+        NSArray<PSMTabRichLine *> *lines =
+            [dataSource respondsToSelector:@selector(tabGroupRichLinesForSizing)] ? [dataSource tabGroupRichLinesForSizing] : nil;
+        if (lines.count == 0 ||
+            ![self.style respondsToSelector:@selector(tabGroupCollapsedChipHeightForRichLines:headerHeight:)]) {
+            return row;
+        }
+        const CGFloat header = [self heightOfTabGroupChipCell:cell collapsed:NO];
+        return MAX(row, ceil([self.style tabGroupCollapsedChipHeightForRichLines:lines headerHeight:header]));
+    }
     // A style that draws its own run decoration renders the chip as a one-row
     // header band, so on a vertical bar it should be exactly as tall as a normal
     // tab row. Using the style's name-based height (sized for the horizontal
-    // name capsule) would make the header dwarf the tabs.
+    // name capsule) would make the header dwarf the tabs. Rows made taller for
+    // rich tab content are an exception: the header holds only the name, so it
+    // stays the style's normal row height rather than leaving a band of group
+    // color under the name.
     if ([self.style respondsToSelector:@selector(usesExternalTabGroupDecoration)] &&
         [self.style usesExternalTabGroupDecoration]) {
-        return [self verticalCellHeight];
+        const CGFloat rowHeight = [self verticalCellHeight];
+        const CGFloat normalHeight = ([self.style respondsToSelector:@selector(verticalTabGroupHeaderHeight)]
+                                      ? self.style.verticalTabGroupHeaderHeight
+                                      : self.style.tabBarHeight);
+        // A style with no opinion reports 0.
+        return normalHeight > 0 ? MIN(rowHeight, normalHeight) : rowHeight;
     }
     id<PSMTabGroup> group = [self.tabGroupDataSource tabGroupWithIdentifier:cell.tabGroupIdentifier];
     NSString *name = group ? group.name : @"";
@@ -2844,6 +3487,9 @@ typedef struct {
             width = 0;  // hidden by a collapsed group; keeps index alignment
         } else if (cell.isTabGroupChip) {
             width = [self widthOfTabGroupChipCellAtIndex:cellIdx];
+            if ([self tabGroupChipSharesTabWidthAtIndex:cellIdx]) {
+                width = MAX(width, scrollableWidth);
+            }
         } else if (cell.isPinned) {
             width = _pinnedTabWidth;
         } else if (uniform) {
@@ -2968,13 +3614,22 @@ typedef struct {
 
     CGFloat reserved = 0;  // fixed width for chip + pinned cells
     NSInteger tabCount = 0;
+    // Chips that share the tabs' width (see -tabGroupChipSharesTabWidthAtIndex:),
+    // with their own minimum widths.
+    NSMutableDictionary<NSNumber *, NSNumber *> *sharingChipWidths = [NSMutableDictionary dictionary];
     for (NSInteger cellIdx = 0; cellIdx < (NSInteger)_cells.count; cellIdx++) {
         PSMTabBarCell *cell = _cells[cellIdx];
         if (cell.isCollapsedHidden) {
             continue;  // hidden by a collapsed group: no reserved width, not a tab
         }
         if (cell.isTabGroupChip) {
-            reserved += [self widthOfTabGroupChipCellAtIndex:cellIdx];
+            const CGFloat chipWidth = [self widthOfTabGroupChipCellAtIndex:cellIdx];
+            if ([self tabGroupChipSharesTabWidthAtIndex:cellIdx]) {
+                sharingChipWidths[@(cellIdx)] = @(chipWidth);
+                tabCount++;
+            } else {
+                reserved += chipWidth;
+            }
         } else if (cell.isPinned) {
             reserved += _pinnedTabWidth;
         } else {
@@ -2983,7 +3638,10 @@ typedef struct {
     }
 
     CGFloat perTab = 0;
-    if (tabCount > 0) {
+    // A sharing chip never goes below its own width. When the tabs' share is
+    // less, it reserves its own width instead, and the tabs split what's left.
+    // Each pass moves at least one chip, so this ends.
+    while (tabCount > 0) {
         perTab = MAX(0, available - reserved - totalSpacing) / (CGFloat)tabCount;
         if (!self.stretchCellsToFit) {
             // Match the no-chips path: when not stretching, cells grow to their
@@ -2993,6 +3651,20 @@ typedef struct {
             perTab = MIN(perTab, self.cellOptimumWidth);
         }
         perTab = MAX(self.cellMinWidth, perTab);
+        NSMutableArray<NSNumber *> *wider = [NSMutableArray array];
+        for (NSNumber *key in sharingChipWidths) {
+            if (sharingChipWidths[key].doubleValue > perTab) {
+                [wider addObject:key];
+            }
+        }
+        if (wider.count == 0) {
+            break;
+        }
+        for (NSNumber *key in wider) {
+            reserved += sharingChipWidths[key].doubleValue;
+            [sharingChipWidths removeObjectForKey:key];
+            tabCount--;
+        }
     }
 
     NSMutableArray<NSNumber *> *result = [NSMutableArray array];
@@ -3019,6 +3691,9 @@ typedef struct {
         CGFloat width;
         if (cell.isTabGroupChip) {
             width = [self widthOfTabGroupChipCellAtIndex:cellIdx];
+            if ([self tabGroupChipSharesTabWidthAtIndex:cellIdx]) {
+                width = MAX(width, perTab);
+            }
         } else if (cell.isPinned) {
             width = _pinnedTabWidth;
         } else {
@@ -3086,7 +3761,8 @@ typedef struct {
                 continue;
             }
             if (cell.isTabGroupChip) {
-                reserved += [self widthOfTabGroupChipCellAtIndex:i];
+                const CGFloat chipWidth = [self widthOfTabGroupChipCellAtIndex:i];
+                reserved += [self tabGroupChipSharesTabWidthAtIndex:i] ? MAX(chipWidth, minWidth) : chipWidth;
             } else if (cell.isPinned) {
                 reserved += _pinnedTabWidth;
             } else {
@@ -3110,20 +3786,32 @@ typedef struct {
 }
 
 - (CGFloat)maximumLeftInsetFittingAllCellsMinimallyForWidth:(CGFloat)width {
+    return [self maximumLeftInsetLeavingCellArea:[self minimumCellAreaWidth] forWidth:width];
+}
+
+// The largest insets.left that leaves `cellArea` for the cells.
+- (CGFloat)maximumLeftInsetLeavingCellArea:(CGFloat)cellArea forWidth:(CGFloat)width {
+    const CGFloat leftMargin = [_style leftMarginForTabBarControl];
+    if ([_style respondsToSelector:@selector(leftMarginFollowsInsets)] && ![_style leftMarginFollowsInsets]) {
+        // The inset doesn't move the tabs (Tahoe on macOS 27 lines them up with
+        // its track instead), so the only room that never overlaps them is the
+        // margin before the first one.
+        return leftMargin;
+    }
     // -availableCellWidthWithOverflow: is frame width less both margins, so the
     // largest inset that still fits is whatever remains once the margins and the
-    // cells' own minimum are taken out. Asking for the no-overflow right margin
-    // is the point: this answers whether the bar fits *without* degrading.
+    // cells' area are taken out. Asking for the no-overflow right margin is the
+    // point: this answers whether the bar fits *without* degrading.
     //
     // The left margin is not simply insets.left: Yosemite returns it unchanged
-    // but Tahoe returns it plus 2. Subtracting self.insets.left leaves only that
-    // per-style constant, which is what a caller about to choose a new inset
-    // needs. Do not simplify either half away -- alone, one reads a stale inset
-    // and the other silently drops the style's own padding.
-    const CGFloat stylePadding = [_style leftMarginForTabBarControl] - self.insets.left;
+    // but Tahoe before macOS 27 returns it plus 2. Subtracting self.insets.left
+    // leaves only that per-style constant, which is what a caller about to
+    // choose a new inset needs. Do not simplify either half away -- alone, one
+    // reads a stale inset and the other silently drops the style's own padding.
+    const CGFloat stylePadding = leftMargin - self.insets.left;
     const CGFloat rightMargin = [_style rightMarginForTabBarControlWithOverflow:NO
                                                                    addTabButton:self.showAddTabButton];
-    return width - stylePadding - rightMargin - [self minimumCellAreaWidth];
+    return width - stylePadding - rightMargin - cellArea;
 }
 
 // What the bar must keep of its cell area to stay usable. A scrollable bar does
@@ -3143,10 +3831,7 @@ typedef struct {
 }
 
 - (CGFloat)maximumLeftInsetLeavingTabsUsableForWidth:(CGFloat)width {
-    const CGFloat stylePadding = [_style leftMarginForTabBarControl] - self.insets.left;
-    const CGFloat rightMargin = [_style rightMarginForTabBarControlWithOverflow:NO
-                                                                   addTabButton:self.showAddTabButton];
-    return width - stylePadding - rightMargin - [self minimumUsableCellAreaWidth];
+    return [self maximumLeftInsetLeavingCellArea:[self minimumUsableCellAreaWidth] forWidth:width];
 }
 
 - (NSArray<NSNumber *> *)cellWidthsForHorizontalArrangementWithOverflow:(BOOL)withOverflow {
@@ -3375,6 +4060,15 @@ typedef struct {
         newValues = regularWidths;
     }
     NSMenu *overflowMenu = [self _setupCells:newValues];
+    if (_orientation == PSMTabBarHorizontalOrientation) {
+        _lastSharedTabWidth = 0;
+        for (NSInteger i = 0; i < (NSInteger)newValues.count && i < (NSInteger)_cells.count; i++) {
+            const CGFloat width = [newValues[i] doubleValue];
+            if (width > 0 && [self tabGroupChipSharesTabWidthAtIndex:i]) {
+                _lastSharedTabWidth = (_lastSharedTabWidth > 0) ? MIN(_lastSharedTabWidth, width) : width;
+            }
+        }
+    }
 
     _lainOutWithOverflow = (overflowMenu != nil || _showAddTabButton);
     if (overflowMenu) {
@@ -3438,6 +4132,18 @@ typedef struct {
     return intercellSpacing * MIN(1.0, MAX(0.0, w / full));
 }
 
+// A hidden cell isn't laid out, but its selection must stay current, both for
+// drawing (state) and for accessibility (the tab state's selected bit).
+- (void)updateSelectionOfHiddenCell:(PSMTabBarCell *)cell {
+    const BOOL selected = [[cell representedObject] isEqualTo:[_tabView selectedTabViewItem]];
+    [cell setState:selected ? NSControlStateValueOn : NSControlStateValueOff];
+    int tabState = [cell tabState] & ~(PSMTab_SelectedMask | PSMTab_LeftIsSelectedMask | PSMTab_RightIsSelectedMask);
+    if (selected) {
+        tabState |= PSMTab_SelectedMask;
+    }
+    [cell setTabState:tabState];
+}
+
 - (NSMenu *)_setupCells:(NSArray *)newValues {
     const int cellCount = [_cells count];
     const int numberOfVisibleCells = [newValues count];
@@ -3482,6 +4188,10 @@ typedef struct {
                 [cell removeCloseButtonTrackingRectFrom:self];
                 [[cell indicator] removeFromSuperview];
                 [cell setIsInOverflowMenu:NO];
+                // Keep its selected state current though it isn't drawn: a
+                // tab bar search can hide the selected tab, and a stale "on"
+                // would make it look selected after another tab is.
+                [self updateSelectionOfHiddenCell:cell];
                 continue;
             }
             // set cell frame
@@ -3492,12 +4202,18 @@ typedef struct {
             } else {
                 cellRect.size.width = [self frame].size.width;
                 // Chip cells reserve their own (style-aware) height; tabs use the generic height.
-                cellRect.size.height = cell.isTabGroupChip ? [self heightOfTabGroupChipCell:cell]
+                cellRect.size.height = cell.isTabGroupChip ? [self heightOfTabGroupChipCellAtIndex:i]
                                                            : generic.size.height;
                 cellRect.origin.y = [[newValues objectAtIndex:i] floatValue];
                 cellRect.origin.x = 0;
             }
             cellRect = [_style adjustedCellRect:cellRect generic:generic];
+            {
+                // In from the heading over it, with room for the guide line.
+                const CGFloat indent = MIN([self sectionIndentForCell:cell], NSWidth(cellRect));
+                cellRect.origin.x += indent;
+                cellRect.size.width -= indent;
+            }
             [cell setFrame:cellRect];
 
             // close button tracking rect
@@ -3594,6 +4310,7 @@ typedef struct {
                 // collapse).
                 [cell setIsInOverflowMenu:YES];
                 [[cell indicator] removeFromSuperview];
+                [self updateSelectionOfHiddenCell:cell];
                 continue;
             }
             // set up menu items
@@ -3701,16 +4418,23 @@ typedef struct {
 }
 
 - (void)otherMouseDown:(NSEvent *)theEvent {
+    [self pointerDidMove];
     if ([theEvent buttonNumber] == 2) {
         [self setLastMiddleMouseDownEvent:theEvent];
     }
 }
 
 - (void)mouseDown:(NSEvent *)theEvent {
+    [self pointerDidMove];
     _didDrag = NO;
+    _chipDragRefused = NO;
 
     // keep for dragging
     [self setLastMouseDownEvent:theEvent];
+    _mouseDownTogglesTabSelection = [self eventTogglesTabSelection:theEvent];
+    if (theEvent.clickCount == 1) {
+        [_multiSelection forgetToggle];
+    }
     // what cell?
     NSPoint mousePt = [self convertPoint:[theEvent locationInWindow] fromView:nil];
     NSRect frame = [self frame];
@@ -3745,14 +4469,22 @@ typedef struct {
                 [self setPreDragSelectedTabViewItem:(cell.state != NSControlStateValueOn
                                                      ? self.tabView.selectedTabViewItem
                                                      : nil)];
-                if (_selectsTabsOnMouseDown && plainClick) {
+                // A Cmd-click toggles the tab in the multiple selection. That
+                // isn't idempotent, so it happens once, on the way up. Pressing
+                // a tab in the selection waits for the mouse-up too, so a drag
+                // can take the whole selection along; without one, the click
+                // on the way up selects just that tab.
+                const BOOL pressedSelectedTab =
+                    (![self eventExtendsTabSelection:theEvent] &&
+                     [[self multiSelectedTabViewItems] containsObject:cell.representedObject]);
+                if (_selectsTabsOnMouseDown && plainClick && !_mouseDownTogglesTabSelection && !pressedSelectedTab) {
                     // _preDragSelectedTabIndex drives restoring the selection if the
                     // drag is cancelled -- a select-on-mouse-down concern only, so it
                     // stays gated on that setting (unlike the item above).
                     _preDragSelectedTabIndex = (cell.state != NSControlStateValueOn
                                                 ? [[self tabView] indexOfTabViewItem:self.tabView.selectedTabViewItem]
                                                 : NSNotFound);
-                    [self tabClick:cell];
+                    [self tabClick:cell extendingSelection:[self eventExtendsTabSelection:theEvent]];
                 }
             }
         }
@@ -3761,6 +4493,10 @@ typedef struct {
 }
 
 - (void)mouseDragged:(NSEvent *)theEvent {
+    [self pointerDidMove];
+    if (_chipDragRefused) {
+        return;
+    }
     if ([self lastMouseDownEvent] == nil) {
         if (!_addTabButton.allowDrags) {
             [super mouseDragged:theEvent];
@@ -3826,8 +4562,18 @@ typedef struct {
             const CGFloat dy = currentPoint.y - trackingStartPoint.y;
             if (sqrt(dx * dx + dy * dy) >= self.minimumTabDragDistance) {
                 NSArray<PSMTabBarCell *> *members = [self tabGroupMemberCellsForChip:chip];
-                if (members.count > 0) {
-                    _didDrag = YES;
+                const BOOL allowed = (![[self delegate] respondsToSelector:@selector(tabView:shouldDragTabGroup:)] ||
+                                      [[self delegate] tabView:_tabView shouldDragTabGroup:chip.tabGroupIdentifier]);
+                // A refused drag still isn't a click: don't let mouse-up
+                // toggle the group, and don't let later drag events move the
+                // window instead.
+                _didDrag = YES;
+                if (!(members.count > 0 && allowed)) {
+                    _chipDragRefused = YES;
+                }
+                if (members.count > 0 && allowed) {
+                    // As for a single tab, a drag ends the multiple selection.
+                    [self clearTabMultiSelection];
                     [[PSMTabDragAssistant sharedDragAssistant] startDraggingGroupWithChip:chip
                                                                                  members:members
                                                                               fromTabBar:self
@@ -3867,10 +4613,60 @@ typedef struct {
                 [[self delegate] respondsToSelector:@selector(tabView:shouldDragTabViewItem:fromTabBar:)] &&
                 [[self delegate] tabView:_tabView shouldDragTabViewItem:[cell representedObject] fromTabBar:self]) {
             _didDrag = YES;
+            // Dragging a tab in the multiple selection takes the whole
+            // selection along. Otherwise a drag moves only the dragged tab,
+            // which would leave the rest of the selection behind. Either way
+            // the drag ends the selection.
+            NSArray<PSMTabBarCell *> *selectedCells = [self selectedCellsToDragWithCell:cell];
+            [self clearTabMultiSelection];
             ILog(@"Start dragging with mouse down event %@ in window %p with frame %@", [self lastMouseDownEvent], self.window, NSStringFromRect(self.window.frame));
-            [[PSMTabDragAssistant sharedDragAssistant] startDraggingCell:cell fromTabBar:self withMouseDownEvent:[self lastMouseDownEvent]];
+            if (selectedCells) {
+                [[PSMTabDragAssistant sharedDragAssistant] startDraggingSelectedCells:selectedCells
+                                                                          pressedCell:cell
+                                                                           fromTabBar:self
+                                                                   withMouseDownEvent:[self lastMouseDownEvent]];
+            } else {
+                [[PSMTabDragAssistant sharedDragAssistant] startDraggingCell:cell fromTabBar:self withMouseDownEvent:[self lastMouseDownEvent]];
+            }
         }
     }
+}
+
+// The cells of the multiple selection in bar order, when a drag that starts
+// on `cell` should move them all: `cell` is selected, no selected tab is
+// pinned (pinned tabs stay at the front of the bar, and can't go to a new
+// window), and the delegate can move several tabs at once and agrees to move
+// these. Otherwise nil.
+- (NSArray<PSMTabBarCell *> *)selectedCellsToDragWithCell:(PSMTabBarCell *)cell {
+    NSArray<NSTabViewItem *> *items = [self multiSelectedTabViewItems];
+    if (![items containsObject:cell.representedObject] ||
+        ![[self delegate] respondsToSelector:@selector(tabView:dropTabViewItems:inTabBar:beforeTabViewItem:joiningGroupWithID:)] ||
+        ![[self delegate] respondsToSelector:@selector(tabView:tearOffTabViewItems:atScreenPoint:)]) {
+        return nil;
+    }
+    NSMutableArray<PSMTabBarCell *> *result = [NSMutableArray array];
+    for (PSMTabBarCell *candidate in _cells) {
+        if (![self cellIsSelectableTab:candidate] || ![items containsObject:candidate.representedObject]) {
+            continue;
+        }
+        if (candidate.isPinned) {
+            return nil;
+        }
+        [result addObject:candidate];
+    }
+    if (result.count < 2) {
+        return nil;
+    }
+    if ([[self delegate] respondsToSelector:@selector(tabView:shouldDragTabViewItems:fromTabBar:)]) {
+        NSMutableArray<NSTabViewItem *> *resultItems = [NSMutableArray array];
+        for (PSMTabBarCell *selected in result) {
+            [resultItems addObject:selected.representedObject];
+        }
+        if (![[self delegate] tabView:_tabView shouldDragTabViewItems:resultItems fromTabBar:self]) {
+            return nil;
+        }
+    }
+    return result;
 }
 
 #pragma mark - Group (chip) drag
@@ -3917,6 +4713,7 @@ typedef struct {
 
 - (void)otherMouseUp:(NSEvent *)theEvent
 {
+    [self pointerDidMove];
     // Middle click closes a tab, even if the click is not on the close button.
     if ([theEvent buttonNumber] == 2 && !_resizing) {
         NSPoint mousePt = [self convertPoint:[theEvent locationInWindow] fromView:nil];
@@ -3932,6 +4729,10 @@ typedef struct {
 }
 
 - (void)mouseUp:(NSEvent *)theEvent {
+    [self pointerDidMove];
+    // A refused chip drag ends here. Reset before any early return so a later
+    // drag that doesn't start with this bar's mouse-down isn't swallowed.
+    _chipDragRefused = NO;
     [self clearPreDragSelection];
     _haveInitialDragLocation = NO;
     if (_resizing) {
@@ -3968,7 +4769,8 @@ typedef struct {
         [self tabBarDoubleClick];
     }
 
-    const BOOL mouseUpInSameCellAsMouseDown = NSMouseInRect(clickPoint, mouseDownCellFrame, [self isFlipped]);
+    const BOOL mouseUpInSameCellAsMouseDown = (mouseDownCell != nil &&
+                                               NSMouseInRect(clickPoint, [self hitRectForCell:mouseDownCell], [self isFlipped]));
     const NSPoint trackingStartPoint = [self convertPoint:[[self lastMouseDownEvent] locationInWindow] fromView:nil];
     const BOOL mouseDownWasInCloseButton = NSMouseInRect(trackingStartPoint, [cell closeButtonRectForFrame:cellFrame], [self isFlipped]);
     const BOOL closeButtonDoesNotInterfere = (!mouseDownWasInCloseButton ||
@@ -3979,13 +4781,29 @@ typedef struct {
         // Is a valid click on the tab.
         [mouseDownCell setCloseButtonPressed:NO];
         switch (theEvent.clickCount) {
-            case 1:
-                [self tabClick:cell];
+            case 1: {
+                // Whether Shift extends the selection is decided when the button
+                // goes down, so letting go of Shift before the button doesn't
+                // turn a Shift-click into a plain one on the way up.
+                NSEvent *const downEvent = [self lastMouseDownEvent] ?: theEvent;
+                if (_mouseDownTogglesTabSelection) {
+                    [self toggleTabMultiSelectionForCell:cell];
+                    return;
+                }
+                [self tabClick:cell extendingSelection:[self eventExtendsTabSelection:downEvent]];
                 return;
+            }
 
-            case 2:
-                [self tabDoubleClick:cell];
+            case 2: {
+                // A Cmd-double-click is a double-click. If its first click
+                // toggled this tab, put the selection back. That click decides,
+                // not this one, so letting go of Cmd before the second click
+                // still undoes the toggle, and the delegate is told so it can
+                // leave the selection and the tab on show alone.
+                const BOOL fromSelectionToggle = [self undoTabMultiSelectionToggleOf:cell];
+                [self tabDoubleClick:cell fromSelectionToggle:fromSelectionToggle];
                 return;
+            }
 
             default:
                 return;
@@ -4145,16 +4963,24 @@ static CFAbsoluteTime gDragMoveFirstTime = 0;
 
 - (NSDragOperation)draggingEntered:(id <NSDraggingInfo>)sender {
     if ([[[sender draggingPasteboard] types] indexOfObject:@"com.iterm2.psm.controlitem"] != NSNotFound) {
+        PSMTabDragAssistant *assistant = [PSMTabDragAssistant sharedDragAssistant];
+        // A drag locked to its own bar can't enter this one yet, so whether
+        // this one would refuse it doesn't matter yet.
+        if (self != [assistant sourceTabBar] && [assistant dragIsLockedToSourceTabBar]) {
+            _tabDragEntryDeferred = YES;
+            return NSDragOperationNone;
+        }
         if ([[self delegate] respondsToSelector:@selector(tabView:shouldDropTabViewItem:inTabBar:moveSourceWindow:)] &&
             ![[self delegate] tabView:[[sender draggingSource] tabView]
                 shouldDropTabViewItem:[[[PSMTabDragAssistant sharedDragAssistant] draggedCell] representedObject]
                              inTabBar:self
                      moveSourceWindow:nil]) {
-            return NSDragOperationNone;
-        }
-        PSMTabDragAssistant *assistant = [PSMTabDragAssistant sharedDragAssistant];
-        if (self != [assistant sourceTabBar] && [assistant dragIsLockedToSourceTabBar]) {
-            _tabDragEntryDeferred = YES;
+            if (self != [assistant sourceTabBar] || ![assistant draggedTabIsAloneInSourceBar]) {
+                [assistant setRefusingTabBar:self];
+            } else {
+                // It may have become alone mid-drag, after a refusal.
+                [assistant clearRefusingTabBar:self];
+            }
             return NSDragOperationNone;
         }
 
@@ -4177,18 +5003,25 @@ static CFAbsoluteTime gDragMoveFirstTime = 0;
     PSMTabBarCell *cell = [self cellForPoint:[self convertPoint:[sender draggingLocation] fromView:nil] cellFrame:nil];
 
     if ([[[sender draggingPasteboard] types] indexOfObject:@"com.iterm2.psm.controlitem"] != NSNotFound) {
-
+        PSMTabDragAssistant *assistant = [PSMTabDragAssistant sharedDragAssistant];
+        if (self != [assistant sourceTabBar] && [assistant dragIsLockedToSourceTabBar]) {
+            return NSDragOperationNone;
+        }
         if ([[self delegate] respondsToSelector:@selector(tabView:shouldDropTabViewItem:inTabBar:moveSourceWindow:)] &&
             ![[self delegate] tabView:[[sender draggingSource] tabView]
                 shouldDropTabViewItem:[[[PSMTabDragAssistant sharedDragAssistant] draggedCell] representedObject]
                              inTabBar:self
                      moveSourceWindow:nil]) {
+            if (self != [assistant sourceTabBar] || ![assistant draggedTabIsAloneInSourceBar]) {
+                [assistant setRefusingTabBar:self];
+            } else {
+                // It may have become alone mid-drag, after a refusal.
+                [assistant clearRefusingTabBar:self];
+            }
             return NSDragOperationNone;
         }
-        PSMTabDragAssistant *assistant = [PSMTabDragAssistant sharedDragAssistant];
-        if (self != [assistant sourceTabBar] && [assistant dragIsLockedToSourceTabBar]) {
-            return NSDragOperationNone;
-        }
+        // It may have refused until now, as before a search ended.
+        [assistant clearRefusingTabBar:self];
         if (_tabDragEntryDeferred) {
             _tabDragEntryDeferred = NO;
             [assistant draggingEnteredTabBar:self atPoint:[self freshDragMouseLocation]];
@@ -4197,8 +5030,14 @@ static CFAbsoluteTime gDragMoveFirstTime = 0;
 
         [assistant draggingUpdatedInTabBar:self atPoint:[self freshDragMouseLocation]];
         return NSDragOperationMove;
-    } else if ([[self delegate] respondsToSelector:@selector(tabView:shouldAcceptDragFromSender:)] &&
-               [[self delegate] tabView:_tabView shouldAcceptDragFromSender:sender]) {
+    } else if ([[self delegate] respondsToSelector:@selector(tabView:shouldAcceptDragFromSender:)]) {
+        if (![[self delegate] tabView:_tabView shouldAcceptDragFromSender:sender]) {
+            // Declined for now (as during a tab bar search). Resting over a
+            // tab still selects it, so the drag can drop into that tab's
+            // content, but don't select whatever tab is under the drag.
+            [self updateSpringLoading];
+            return NSDragOperationNone;
+        }
         [self updateSpringLoading];
         [[PSMTabDragAssistant sharedDragAssistant] draggingUpdatedInTabBar:self atPoint:[self convertPoint:[sender draggingLocation] fromView:nil]];
         return NSDragOperationMove;
@@ -4211,8 +5050,17 @@ static CFAbsoluteTime gDragMoveFirstTime = 0;
     return NSDragOperationNone;
 }
 
+// A drop the bar declined doesn't reach -performDragOperation:, so stop any
+// pending spring-load here, or it could select a tab after the drag is over.
+- (void)draggingEnded:(id<NSDraggingInfo>)sender {
+    [self cancelSpringLoading];
+    _haveSpringLoadedPoint = NO;
+}
+
 - (void)draggingExited:(id <NSDraggingInfo>)sender {
     [self cancelSpringLoading];
+    _haveSpringLoadedPoint = NO;
+    [[PSMTabDragAssistant sharedDragAssistant] clearRefusingTabBar:self];
     if (_tabDragEntryDeferred) {
         // It was never let in, so there is nothing to exit.
         _tabDragEntryDeferred = NO;
@@ -4230,7 +5078,15 @@ static CFAbsoluteTime gDragMoveFirstTime = 0;
 // A pane or other non-tab drag that rests over a tab selects that tab, so it can be dropped into
 // that tab's content. Tab drags are not spring-loaded: they rearrange the bar.
 - (void)updateSpringLoading {
-    PSMTabBarCell *cell = [self cellForPoint:[self freshDragMouseLocation] cellFrame:nil];
+    const NSPoint point = [self freshDragMouseLocation];
+    if (_haveSpringLoadedPoint) {
+        // A few points of slop, since a held drag jitters.
+        if (fabs(point.x - _springLoadedPoint.x) < 4 && fabs(point.y - _springLoadedPoint.y) < 4) {
+            return;
+        }
+        _haveSpringLoadedPoint = NO;
+    }
+    PSMTabBarCell *cell = [self cellForPoint:point cellFrame:nil];
     if (cell.isPlaceholder ||
         cell.representedObject == nil ||
         cell.representedObject == [_tabView selectedTabViewItem]) {
@@ -4263,10 +5119,13 @@ static CFAbsoluteTime gDragMoveFirstTime = 0;
     if (!cell || ![_cells containsObject:cell]) {
         return;
     }
-    if ([self cellForPoint:[self freshDragMouseLocation] cellFrame:nil] != cell) {
+    const NSPoint point = [self freshDragMouseLocation];
+    if ([self cellForPoint:point cellFrame:nil] != cell) {
         DLog(@"The drag left the tab before it sprang");
         return;
     }
+    _springLoadedPoint = point;
+    _haveSpringLoadedPoint = YES;
     NSTabViewItem *item = [cell representedObject];
     if ([[_tabView tabViewItems] containsObject:item]) {
         DLog(@"Spring-load tab %@", item);
@@ -4373,15 +5232,244 @@ static CFAbsoluteTime gDragMoveFirstTime = 0;
 }
 
 - (void)tabClick:(id)sender {
-    if ([sender representedObject]) {
-        [_tabView selectTabViewItem:[sender representedObject]];
-        [self update];
+    [self tabClick:sender extendingSelection:NO];
+}
+
+- (BOOL)eventExtendsTabSelection:(NSEvent *)event {
+    return (event.modifierFlags & NSEventModifierFlagShift) != 0;
+}
+
+// Cmd-click adds a tab to the multiple selection or takes it out. With Shift as
+// well it is a Shift-click. In a background window, Cmd-click is how macOS
+// clicks without raising the window, so there it stays a plain tab switch.
+- (BOOL)eventTogglesTabSelection:(NSEvent *)event {
+    const NSEventModifierFlags flags = event.modifierFlags;
+    return ((flags & NSEventModifierFlagCommand) != 0 &&
+            (flags & NSEventModifierFlagShift) == 0 &&
+            [self windowIsKey]);
+}
+
+// Whether the window the tabs belong to is the one the user is working in. Ask
+// the tab view's window, not the bar's: in full screen the bar can be lent to
+// the title bar, which lives in a window of AppKit's that is never key. Main
+// counts too, so a key panel of the app's own (Find, say) doesn't make the
+// terminal window a background one.
+- (BOOL)windowIsKey {
+    if (_windowIsKeyForTesting) {
+        return _windowIsKeyForTesting.boolValue;
+    }
+    NSWindow *const window = _tabView.window ?: self.window;
+    return window.isKeyWindow || (window.isMainWindow && NSApp.isActive);
+}
+
+// A click on a tab. A plain click selects just that tab. A Shift-click selects
+// the range from the active tab through it (see -extendTabMultiSelectionToCell:).
+// With select-on-mouse-down a click arrives here twice, on the down and on the
+// up; both handlers are idempotent, so the second does nothing new.
+- (void)tabClick:(PSMTabBarCell *)cell extendingSelection:(BOOL)extend {
+    NSTabViewItem *item = [cell representedObject];
+    if (!item) {
+        return;
+    }
+    if (extend) {
+        [self extendTabMultiSelectionToCell:cell];
+    } else {
+        // Clicking the tab that is already active changes nothing in the tab
+        // view, so -tabView:didSelectTabViewItem: would not end the selection.
+        [self clearTabMultiSelection];
+        [_tabView selectTabViewItem:item];
+    }
+    [self update];
+}
+
+#pragma mark - Multiple selection
+
+- (NSArray<NSTabViewItem *> *)multiSelectedTabViewItems {
+    if (_multiSelection.count < 2) {
+        return @[];
+    }
+    NSMutableArray<NSTabViewItem *> *result = [NSMutableArray array];
+    for (PSMTabBarCell *cell in _cells) {
+        if ([self cellIsSelectableTab:cell] && [_multiSelection containsItem:cell.representedObject]) {
+            [result addObject:cell.representedObject];
+        }
+    }
+    // Members can be hidden after they were selected (say, the window got
+    // narrower and they moved into the overflow menu). What is left is only a
+    // multiple selection if two remain.
+    if (result.count < 2) {
+        return @[];
+    }
+    return result;
+}
+
+- (void)clearTabMultiSelection {
+    if (_multiSelection.count == 0) {
+        return;
+    }
+    [_multiSelection removeAll];
+    [self setNeedsDisplay:YES];
+}
+
+- (NSArray<NSTabViewItem *> *)multiSelectedTabViewItemsForTesting {
+    return [self multiSelectedTabViewItems];
+}
+
+- (void)setMultiSelectedTabViewItemsForTesting:(NSArray<NSTabViewItem *> *)items {
+    [_multiSelection replaceWithItems:items];
+    [self multiSelectionDidChange];
+}
+
+// A real tab the user can see and click: not a group chip, not a drag
+// placeholder, and drawn in the bar.
+- (BOOL)cellIsSelectableTab:(PSMTabBarCell *)cell {
+    return (cell.representedObject != nil &&
+            !cell.isTabGroupChip &&
+            !cell.isPlaceholder &&
+            [self cellIsDrawnInBar:cell]);
+}
+
+- (NSArray<PSMTabBarCell *> *)selectableTabCellsFromCell:(PSMTabBarCell *)anchor
+                                                  toCell:(PSMTabBarCell *)target {
+    const NSUInteger anchorIndex = [_cells indexOfObjectIdenticalTo:anchor];
+    const NSUInteger targetIndex = [_cells indexOfObjectIdenticalTo:target];
+    if (anchorIndex == NSNotFound || targetIndex == NSNotFound) {
+        return @[];
+    }
+    const NSUInteger first = MIN(anchorIndex, targetIndex);
+    const NSUInteger last = MAX(anchorIndex, targetIndex);
+    NSMutableArray<PSMTabBarCell *> *result = [NSMutableArray array];
+    for (NSUInteger i = first; i <= last; i++) {
+        PSMTabBarCell *cell = _cells[i];
+        if ([self cellIsSelectableTab:cell]) {
+            [result addObject:cell];
+        }
+    }
+    return result;
+}
+
+- (PSMTabBarCell *)cellForTabViewItem:(NSTabViewItem *)item {
+    if (!item) {
+        return nil;
+    }
+    for (PSMTabBarCell *cell in _cells) {
+        if (cell.representedObject == item && !cell.isTabGroupChip) {
+            return cell;
+        }
+    }
+    return nil;
+}
+
+// Shift-click on `cell`: select every tab from the active tab through `cell`.
+// The active tab stays as it is, so it is always one end of the range and a
+// second Shift-click grows or shrinks the range from it.
+- (void)extendTabMultiSelectionToCell:(PSMTabBarCell *)cell {
+    PSMTabBarCell *anchorCell = [self cellForTabViewItem:_tabView.selectedTabViewItem];
+    NSArray<PSMTabBarCell *> *range = nil;
+    if (anchorCell && [self cellIsSelectableTab:anchorCell] && [self cellIsSelectableTab:cell]) {
+        range = [self selectableTabCellsFromCell:anchorCell toCell:cell];
+    }
+    if (range.count < 2) {
+        // Nothing to extend from (or Shift-clicking the active tab itself), so
+        // this is an ordinary click.
+        [self clearTabMultiSelection];
+        [_tabView selectTabViewItem:[cell representedObject]];
+        return;
+    }
+    NSMutableArray<NSTabViewItem *> *members = [NSMutableArray array];
+    for (PSMTabBarCell *member in range) {
+        [members addObject:member.representedObject];
+    }
+    [_multiSelection replaceWithItems:members];
+    DLog(@"Multiple selection now %@ anchored at %@", [self multiSelectedTabViewItems], anchorCell.representedObject);
+    [self setNeedsDisplay:YES];
+}
+
+// Cmd-click on `cell`: add it to the multiple selection or take it out (see
+// iTermTabMultiSelectionToggle for the rules). The active tab stays the tab on
+// show, even when the click takes it out of the selection.
+- (void)toggleTabMultiSelectionForCell:(PSMTabBarCell *)cell {
+    if (![self cellIsSelectableTab:cell]) {
+        return;
+    }
+    NSMutableArray<NSTabViewItem *> *barOrder = [NSMutableArray array];
+    for (PSMTabBarCell *candidate in _cells) {
+        if ([self cellIsSelectableTab:candidate]) {
+            [barOrder addObject:candidate.representedObject];
+        }
+    }
+    if (![_multiSelection toggleItem:cell.representedObject
+                            barOrder:barOrder
+                               shown:[self multiSelectedTabViewItems]
+                              active:_tabView.selectedTabViewItem]) {
+        return;
+    }
+    [self multiSelectionDidChange];
+    DLog(@"Cmd-click on %@: multiple selection now %@", cell.representedObject, [self multiSelectedTabViewItems]);
+}
+
+// Put the multiple selection back as it was before the last Cmd-click toggled
+// `cell`. Does nothing and returns NO if that click toggled another tab.
+- (BOOL)undoTabMultiSelectionToggleOf:(PSMTabBarCell *)cell {
+    NSTabViewItem *item = cell.representedObject;
+    if (!item || ![_multiSelection undoToggleOfItem:item]) {
+        return NO;
+    }
+    [self multiSelectionDidChange];
+    DLog(@"Cmd-double-click on %@: multiple selection back to %@", item, [self multiSelectedTabViewItems]);
+    return YES;
+}
+
+- (void)multiSelectionDidChange {
+    [self update];
+    [self setNeedsDisplay:YES];
+}
+
+- (NSArray<PSMTabBarCell *> *)multiSelectionTintedCells {
+    NSArray<NSTabViewItem *> *items = [self multiSelectedTabViewItems];
+    if (items.count == 0) {
+        return @[];
+    }
+    NSMutableArray<PSMTabBarCell *> *result = [NSMutableArray array];
+    for (PSMTabBarCell *cell in _cells) {
+        // A cell can be left without a tab, as while one is being removed.
+        id item = cell.representedObject;
+        if (item &&
+            [items containsObject:item] &&
+            [self cellIsSelectableTab:cell] &&
+            !NSIsEmptyRect(cell.frame)) {
+            [result addObject:cell];
+        }
+    }
+    return result;
+}
+
+// Tint the selected tabs, the active one too when it is selected, so an active
+// tab in the selection looks different from one left out of it. Drawn over the
+// cells, in the shape the style gives a tab, so it works with every style
+// without each one knowing about multiple selection.
+- (void)drawMultiSelectionHighlights {
+    NSArray<PSMTabBarCell *> *cells = [self multiSelectionTintedCells];
+    if (cells.count == 0) {
+        return;
+    }
+    NSColor *fillColor = [[NSColor controlAccentColor] colorWithAlphaComponent:0.25];
+    for (PSMTabBarCell *cell in cells) {
+        NSBezierPath *path = nil;
+        if ([_style respondsToSelector:@selector(previewOutlinePathForTabCell:lineWidth:)]) {
+            path = [_style previewOutlinePathForTabCell:cell lineWidth:0];
+        }
+        if (!path) {
+            path = [NSBezierPath bezierPathWithRect:cell.frame];
+        }
+        [fillColor set];
+        [path fill];
     }
 }
 
-- (void)tabDoubleClick:(id)sender {
-    if ([[self delegate] respondsToSelector:@selector(tabView:doubleClickTabViewItem:)]) {
-        [[self delegate] tabView:[self tabView] doubleClickTabViewItem:[sender representedObject]];
+- (void)tabDoubleClick:(id)sender fromSelectionToggle:(BOOL)fromSelectionToggle {
+    if ([[self delegate] respondsToSelector:@selector(tabView:doubleClickTabViewItem:fromSelectionToggle:)]) {
+        [[self delegate] tabView:[self tabView] doubleClickTabViewItem:[sender representedObject] fromSelectionToggle:fromSelectionToggle];
     }
 }
 
@@ -4438,6 +5526,17 @@ static CFAbsoluteTime gDragMoveFirstTime = 0;
 
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
+    if (!_pointerTrackingArea) {
+        // In the visible rect, so it follows the bar's size by itself.
+        _pointerTrackingArea = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+                                                            options:(NSTrackingMouseEnteredAndExited |
+                                                                     NSTrackingMouseMoved |
+                                                                     NSTrackingActiveAlways |
+                                                                     NSTrackingInVisibleRect)
+                                                              owner:self
+                                                           userInfo:nil];
+        [self addTrackingArea:_pointerTrackingArea];
+    }
 
     // Rebuild tracking areas for all visible cells based on their current frames.
     // This ensures tracking areas stay valid after view lifecycle events like
@@ -4488,6 +5587,160 @@ static CFAbsoluteTime gDragMoveFirstTime = 0;
     }
 
     [self setNeedsDisplay:YES];
+}
+
+- (BOOL)pointerIsHoldingTabs {
+    if (_pointerIsHoldingTabsForTesting) {
+        return _pointerIsHoldingTabsForTesting.boolValue;
+    }
+    if ([self pressedMouseButtons] != 0) {
+        // A click or drag in progress holds the bar however long it takes,
+        // since mouse-up finds its target by position. A button held down
+        // sends mouseDragged: rather than mouseMoved:, if anything.
+        const BOOL inside = [self pointerIsInside];
+        if (inside) {
+            // A drag that began outside the bar (such as a selection in the
+            // terminal) sends the bar no events at all, not even mouseUp:.
+            // Count this as a move so the idle timer is armed and the
+            // delegate hears of the release once the pointer rests.
+            [self pointerDidMove];
+        }
+        return inside;
+    }
+    const NSTimeInterval idle = [self pointerClock] - _lastPointerMoveTime;
+    if (_lastPointerMoveTime == 0 || idle >= PSMTabBarPointerHoldInterval) {
+        DLog(@"Pointer last moved over the bar %@ seconds ago, so it isn't holding tabs",
+             _lastPointerMoveTime == 0 ? @"never" : @(idle));
+        return NO;
+    }
+    return [self pointerIsInside];
+}
+
+- (NSTimeInterval)pointerClock {
+    if (_pointerClockForTesting) {
+        return _pointerClockForTesting();
+    }
+    return [[NSProcessInfo processInfo] systemUptime];
+}
+
+- (NSUInteger)pressedMouseButtons {
+    if (_pressedMouseButtonsForTesting) {
+        return _pressedMouseButtonsForTesting.unsignedIntegerValue;
+    }
+    return [NSEvent pressedMouseButtons];
+}
+
+- (BOOL)pointerIsInside {
+    if (_pointerIsInsideForTesting) {
+        return _pointerIsInsideForTesting.boolValue;
+    }
+    NSWindow *window = self.window;
+    if (!window.isVisible) {
+        return NO;
+    }
+    const NSPoint screenPoint = [NSEvent mouseLocation];
+    if ([NSWindow windowNumberAtPoint:screenPoint belowWindowWithWindowNumber:0] != window.windowNumber) {
+        return NO;
+    }
+    const NSPoint windowPoint = [window convertPointFromScreen:screenPoint];
+    const NSPoint point = [self convertPoint:windowPoint fromView:nil];
+    if (!NSMouseInRect(point, self.visibleRect, self.isFlipped)) {
+        return NO;
+    }
+    // Whatever is under the pointer must be the bar or in it, not something
+    // drawn over it, such as the window's buttons. The frame view's
+    // coordinates are the window's.
+    NSView *frameView = window.contentView.superview ?: window.contentView;
+    NSView *hit = [frameView hitTest:windowPoint];
+    const BOOL inside = (hit == nil || [hit isDescendantOf:self]);
+    DLog(@"Pointer at %@ in the bar's visible rect %@; the view under it is %@, so inside=%@",
+         NSStringFromPoint(point), NSStringFromRect(self.visibleRect), hit, @(inside));
+    return inside;
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+    if (event.trackingArea == _pointerTrackingArea) {
+        [self pointerDidMove];
+        return;
+    }
+    [super mouseEntered:event];
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    if (event.trackingArea == _pointerTrackingArea) {
+        _lastPointerMoveTime = 0;
+        [self notifyDelegatePointerDidRelease];
+        return;
+    }
+    [super mouseExited:event];
+}
+
+// Sent by _pointerTrackingArea. Not passed up the responder chain: the bar
+// didn't get these before it tracked them, so nothing above expects them.
+- (void)mouseMoved:(NSEvent *)event {
+    [self pointerDidMove];
+}
+
+- (void)pointerDidMove {
+    _lastPointerMoveTime = [self pointerClock];
+    if (!_pointerIdleTimerScheduled) {
+        [self schedulePointerIdleTimerAfter:PSMTabBarPointerHoldInterval];
+    }
+}
+
+// The pending request retains self until it fires or is canceled.
+- (void)schedulePointerIdleTimerAfter:(NSTimeInterval)delay {
+    _pointerIdleTimerScheduled = YES;
+    if (_pointerIdleTimerSchedulerForTesting) {
+        _pointerIdleTimerSchedulerForTesting(delay);
+        return;
+    }
+    [self performSelector:@selector(pointerIdleTimerDidFire)
+               withObject:nil
+               afterDelay:delay];
+}
+
+- (void)cancelPointerIdleTimer {
+    _pointerIdleTimerScheduled = NO;
+    _lastPointerMoveTime = 0;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                             selector:@selector(pointerIdleTimerDidFire)
+                                               object:nil];
+}
+
+// Rather than rescheduling on every move, check when the earliest possible
+// idle moment arrives and wait out the rest if the pointer moved since.
+- (void)pointerIdleTimerDidFire {
+    _pointerIdleTimerScheduled = NO;
+    if (_lastPointerMoveTime == 0) {
+        // It left, and the delegate already heard.
+        return;
+    }
+    if ([self pressedMouseButtons] != 0 && [self pointerIsInside]) {
+        // Still holding the bar. Mouse-up counts as a move, so the idle
+        // period starts over when the button is released. A button held
+        // down somewhere else doesn't count: the pointer may have left
+        // without an exit (onto the window's buttons, or under another
+        // window), and the bar shouldn't be kept waiting for it.
+        DLog(@"Pointer is idle over the tab bar but a mouse button is down; keep holding");
+        [self schedulePointerIdleTimerAfter:PSMTabBarPointerHoldInterval];
+        return;
+    }
+    const NSTimeInterval remaining = _lastPointerMoveTime + PSMTabBarPointerHoldInterval - [self pointerClock];
+    if (remaining > 0 && [self pressedMouseButtons] == 0) {
+        [self schedulePointerIdleTimerAfter:remaining];
+        return;
+    }
+    DLog(@"Pointer stopped holding the tab bar");
+    _lastPointerMoveTime = 0;
+    [self notifyDelegatePointerDidRelease];
+}
+
+- (void)notifyDelegatePointerDidRelease {
+    id delegate = self.delegate;
+    if ([delegate respondsToSelector:@selector(tabViewPointerDidReleaseTabBar:)]) {
+        [delegate tabViewPointerDidReleaseTabBar:_tabView];
+    }
 }
 
 - (void)windowDidMove:(NSNotification *)aNotification {
@@ -4643,6 +5896,9 @@ static CFAbsoluteTime gDragMoveFirstTime = 0;
 - (void)tabView:(NSTabView *)aTabView didSelectTabViewItem:(NSTabViewItem *)tabViewItem {
     // here's a weird one - this message is sent before the "aDidChangeNumberOfTabViewItems"
     // message, thus I can end up updating when there are no cells, if no tabs were (yet) present
+    // Selecting a tab any other way (a key, a menu, closing the active tab)
+    // ends a multiple selection, as a plain click does.
+    [self clearTabMultiSelection];
     if ([_cells count] > 0) {
         _keepSelectedTabInView = YES;
         [self update];
@@ -4654,7 +5910,7 @@ static CFAbsoluteTime gDragMoveFirstTime = 0;
     NSAccessibilityPostNotification(self, NSAccessibilityValueChangedNotification);
 }
 
-- (void)tabView:(NSTabView *)tabView doubleClickTabViewItem:(NSTabViewItem *)tabViewItem {
+- (void)tabView:(NSTabView *)tabView doubleClickTabViewItem:(NSTabViewItem *)tabViewItem fromSelectionToggle:(BOOL)fromSelectionToggle {
 }
 
 - (BOOL)tabView:(NSTabView *)aTabView shouldSelectTabViewItem:(NSTabViewItem *)tabViewItem {
@@ -4688,6 +5944,11 @@ static CFAbsoluteTime gDragMoveFirstTime = 0;
     for (PSMTabBarCell *cell in cellsToRemove) {
         if ([[self delegate] respondsToSelector:@selector(tabView:didCloseTabViewItem:)]) {
             [[self delegate] tabView:aTabView didCloseTabViewItem:[cell representedObject]];
+        }
+        // A tab that leaves (closed, or moved to another window) leaves the
+        // multiple selection too, so it is not selected if it comes back.
+        if ([cell representedObject]) {
+            [_multiSelection removeItem:[cell representedObject]];
         }
 
         [self removeTabForCell:cell];
@@ -4746,6 +6007,9 @@ static CFAbsoluteTime gDragMoveFirstTime = 0;
     PSMTabBarCell *chip = [self chipForPoint:point];
     if (chip) {
         id<PSMTabGroup> group = [self.tabGroupDataSource tabGroupWithIdentifier:chip.tabGroupIdentifier];
+        if ([group respondsToSelector:@selector(toolTip)] && group.toolTip.length > 0) {
+            return group.toolTip;
+        }
         return group.name.length > 0 ? group.name : @"";
     }
 
@@ -4839,6 +6103,37 @@ static CFAbsoluteTime gDragMoveFirstTime = 0;
     [self setNeedsDisplayInRect:cell.frame];
 }
 
+- (BOOL)showsRichTabContent {
+    id<PSMTabBarControlDelegate> delegate = self.delegate;
+    return ([delegate respondsToSelector:@selector(tabViewShowsRichTabContent:)] &&
+            [delegate tabViewShowsRichTabContent:self.tabView]);
+}
+
+- (void)richContentDidChangeForTabWithIdentifier:(id)identifier {
+    PSMTabBarCell *cell = [self cellWithIdentifier:identifier];
+    if (!cell) {
+        return;
+    }
+    // Where the indicator and close button go can depend on the rich content.
+    // -update: positions the indicator view and the close button's tracking
+    // rect. Move them here too, since this change doesn't otherwise cause an
+    // update.
+    const NSPoint mouseLocation = [self convertPoint:[[self window] pointFromScreenCoords:[NSEvent mouseLocation]]
+                                            fromView:nil];
+    [cell moveCloseButtonTrackingRectTo:[cell closeButtonRectForFrame:cell.frame]
+                                 inView:self
+                          mouseLocation:mouseLocation];
+    PSMProgressIndicator *indicator = cell.indicator;
+    if (indicator.superview == self) {
+        const NSRect frame = [cell indicatorRectForFrame:cell.frame];
+        if (!NSEqualRects(frame, indicator.frame)) {
+            indicator.frame = frame;
+            [self clipAccessoriesToScrollRegionRemovingInvisible:NO];
+        }
+    }
+    [self setNeedsDisplayInRect:cell.frame];
+}
+
 - (void)setIcon:(NSImage *)icon forTabWithIdentifier:(id)identifier {
     PSMTabBarCell *cell = [self cellWithIdentifier:identifier];
     cell.hasIcon = (icon != nil);
@@ -4872,6 +6167,16 @@ static CFAbsoluteTime gDragMoveFirstTime = 0;
     return temp;
 }
 
+// Where a click goes to a cell: its frame, and for a tab indented under a
+// section heading, the strip beside it too.
+- (NSRect)hitRectForCell:(PSMTabBarCell *)cell {
+    NSRect hitRect = [cell frame];
+    const CGFloat indent = NSIsEmptyRect(hitRect) ? 0 : [self sectionIndentForCell:cell];
+    hitRect.origin.x -= indent;
+    hitRect.size.width += indent;
+    return hitRect;
+}
+
 - (id)cellForPoint:(NSPoint)point
          cellFrame:(NSRectPointer)outFrame {
     if ([self orientation] == PSMTabBarHorizontalOrientation &&
@@ -4890,7 +6195,7 @@ static CFAbsoluteTime gDragMoveFirstTime = 0;
         if ([cell isTabGroupChip] || [cell isCollapsedHidden]) {
             continue;
         }
-        if (NSPointInRect(point, [cell frame])) {
+        if (NSPointInRect(point, [self hitRectForCell:cell])) {
             if (outFrame) {
                 *outFrame = [cell frame];
             }
@@ -5056,8 +6361,11 @@ static CFAbsoluteTime gDragMoveFirstTime = 0;
             continue;
         }
         NSString *gid = [value isKindOfClass:[NSString class]] ? value : nil;
+        // gid and parent are nil for a value that is not a string (NSNull
+        // stands for no group or no parent). -isEqualToString: is declared nonnull and
+        // returns NO for nil, so a nil that passed the pointer test differs.
         if (cell.tabGroupIdentifier != gid &&
-            ![cell.tabGroupIdentifier isEqualToString:gid]) {
+            (!gid || ![cell.tabGroupIdentifier isEqualToString:gid])) {
             RLog(@"tabGroup: cell %p group %@ -> %@",
                  cell, cell.tabGroupIdentifier, gid);
             cell.tabGroupIdentifier = gid;
@@ -5067,7 +6375,7 @@ static CFAbsoluteTime gDragMoveFirstTime = 0;
         if (parentValue) {
             NSString *parent = [parentValue isKindOfClass:[NSString class]] ? parentValue : nil;
             if (cell.tabGroupParentIdentifier != parent &&
-                ![cell.tabGroupParentIdentifier isEqualToString:parent]) {
+                (!parent || ![cell.tabGroupParentIdentifier isEqualToString:parent])) {
                 RLog(@"tabGroup: cell %p parent group %@ -> %@",
                      cell, cell.tabGroupParentIdentifier, parent);
                 cell.tabGroupParentIdentifier = parent;
@@ -5132,6 +6440,11 @@ static CFAbsoluteTime gDragMoveFirstTime = 0;
         const BOOL collapsed = value.boolValue;
         if (cell.isCollapsedHidden != collapsed) {
             cell.isCollapsedHidden = collapsed;
+            if (collapsed) {
+                // Collapsing a group deselects its tabs, so expanding it later
+                // doesn't bring back a selection the user can no longer see.
+                [_multiSelection removeItem:item];
+            }
             changed = YES;
         }
         NSNumber *parentValue = [parentFlagByItem objectForKey:item];
@@ -5184,6 +6497,10 @@ static CFAbsoluteTime gDragMoveFirstTime = 0;
 // While a group drag image is captured, only the dragged group and its own
 // sub-groups are decorated. A dragged sub-group still leaves out its parent.
 - (BOOL)tabGroupChipPassesDecorationFilter:(PSMTabBarCell *)chip {
+    // A section heading isn't decorated as a group; the bar draws it.
+    if ([self sectionHeadingGroupForChip:chip]) {
+        return NO;
+    }
     NSString *only = self.onlyTabGroupRunDecorationIdentifier;
     if (!only) {
         return YES;
@@ -5223,6 +6540,42 @@ static CFAbsoluteTime gDragMoveFirstTime = 0;
         // members are zeroed. Other, settled collapsed groups still draw here.
         if (run.memberCount > 0 && run.allCollapsed && !run.anySized) {
             block(chip, run.memberCount, chip.tabGroupIdentifier);
+        }
+    }
+}
+
+- (nullable NSImage *)attentionImageForTabGroupIdentifier:(NSString *)groupID {
+    if (groupID.length == 0) {
+        return nil;
+    }
+    id<PSMTabGroupDataSource> dataSource = self.tabGroupDataSource;
+    if (![dataSource respondsToSelector:@selector(tabGroupAttentionImageWithIdentifier:)]) {
+        return nil;
+    }
+    return [dataSource tabGroupAttentionImageWithIdentifier:groupID];
+}
+
+- (nullable NSArray<PSMTabRichLine *> *)richLinesForTabGroupIdentifier:(NSString *)groupID {
+    if (groupID.length == 0 || ![self collapsedTabGroupChipsShowRichContent]) {
+        return nil;
+    }
+    id<PSMTabGroupDataSource> dataSource = self.tabGroupDataSource;
+    if (![dataSource respondsToSelector:@selector(tabGroupRichLinesWithIdentifier:)]) {
+        return nil;
+    }
+    return [dataSource tabGroupRichLinesWithIdentifier:groupID];
+}
+
+- (void)tabGroupAttentionDidChangeForIdentifier:(NSString *)groupID {
+    if (groupID.length == 0) {
+        return;
+    }
+    for (PSMTabBarCell *cell in _cells) {
+        if (cell.isTabGroupChip && [cell.tabGroupIdentifier isEqualToString:groupID]) {
+            // Styles draw a collapsed chip a little outside its frame (its
+            // outline and drop ring), so redraw a margin around it.
+            [self setNeedsDisplayInRect:NSInsetRect(cell.frame, -4, -4)];
+            return;
         }
     }
 }
@@ -5300,7 +6653,7 @@ static NSRect PSMRunUnionRect(NSRect a, NSRect b) {
             // Exception: while a collapse slide runs, a collapsed member still has
             // a (shrinking) width, so keep it in the run and the outline encloses
             // it as it slides shut -- matching expand's growing outline.
-            if (c.isCollapsedHidden && NSWidth(c.frame) <= 0) {
+            if (c.isHiddenByCollapse) {
                 continue;
             }
             // A drag interleaves placeholder cells between real ones; they're
@@ -5386,6 +6739,11 @@ static NSRect PSMRunUnionRect(NSRect a, NSRect b) {
             continue;
         }
         if (![c continuesRunOfTabGroup:groupID]) {
+            if (c.isHiddenByCollapse) {
+                // Takes no room, as when a tab bar search hides an ungrouped
+                // tab, and its stale origin can sit inside the group.
+                continue;
+            }
             return c;
         }
     }
@@ -5397,9 +6755,20 @@ static NSRect PSMRunUnionRect(NSRect a, NSRect b) {
 // after any change to the tab set, order, or membership. Idempotent.
 - (void)normalizeTabGroupChipCells {
     NSMutableArray<PSMTabBarCell *> *tabCells = [NSMutableArray array];
-    for (PSMTabBarCell *cell in _cells) {
-        if (![cell isTabGroupChip]) {
-            [tabCells addObject:cell];
+    if (_displayOrder) {
+        // Start from tab view order (see -removeAllTabGroupChipCells), so
+        // unlisted cells land in a predictable place.
+        NSArray<PSMTabBarCell *> *inTabOrder = _cellsAreInDisplayOrder ? [self tabCells:_cells sortedBy:_tabView.tabViewItems] : _cells;
+        [tabCells addObjectsFromArray:[self tabCells:inTabOrder sortedBy:_displayOrder]];
+        _cellsAreInDisplayOrder = YES;
+    } else if (_cellsAreInDisplayOrder) {
+        [tabCells addObjectsFromArray:[self tabCells:_cells sortedBy:_tabView.tabViewItems]];
+        _cellsAreInDisplayOrder = NO;
+    } else {
+        for (PSMTabBarCell *cell in _cells) {
+            if (![cell isTabGroupChip]) {
+                [tabCells addObject:cell];
+            }
         }
     }
     NSArray<PSMTabBarCell *> *normalized =
@@ -5441,10 +6810,16 @@ static NSRect PSMRunUnionRect(NSRect a, NSRect b) {
                 // so this synchronous seeding pass stays O(cells) instead of the
                 // O(cells^2) an -indexOfObject: rescan per chip would reintroduce.
                 frame.size.width = [self widthOfTabGroupChipCellAtIndex:i];
+                if ([self tabGroupChipSharesTabWidthAtIndex:i]) {
+                    frame.size.width = [self settledWidthOfCollapsedTabGroupChipWithWidth:frame.size.width
+                                                                                    cells:_cells];
+                }
             } else {
-                frame.origin.x = reference.origin.x;
-                frame.size.width = reference.size.width;
-                frame.size.height = [self heightOfTabGroupChipCell:chip];
+                // Not the reference tab's, which may be indented.
+                const NSRect row = [self unindentedVerticalRow];
+                frame.origin.x = NSMinX(row);
+                frame.size.width = NSWidth(row);
+                frame.size.height = [self heightOfTabGroupChipCellAtIndex:i];
             }
             [chip setFrame:frame];
             break;
@@ -5453,7 +6828,9 @@ static NSRect PSMRunUnionRect(NSRect a, NSRect b) {
 }
 
 // Remove every chip cell from _cells (leaving only tab cells), used before
-// tab<->cell index reconciliation runs.
+// tab<->cell index reconciliation runs. That needs cell index == tab index,
+// so tab cells go back to tab view order too.
+// -normalizeTabGroupChipCells puts them back in display order.
 - (void)removeAllTabGroupChipCells {
     NSIndexSet *chipIndexes = [_cells indexesOfObjectsPassingTest:^BOOL(PSMTabBarCell *cell, NSUInteger idx, BOOL *stop) {
         return [cell isTabGroupChip];
@@ -5461,6 +6838,54 @@ static NSRect PSMRunUnionRect(NSRect a, NSRect b) {
     if (chipIndexes.count > 0) {
         [_cells removeObjectsAtIndexes:chipIndexes];
     }
+    if (_cellsAreInDisplayOrder) {
+        [_cells setArray:[self tabCells:_cells sortedBy:_tabView.tabViewItems]];
+        _cellsAreInDisplayOrder = NO;
+    }
+}
+
+// Tab cells (not chips) in the order of `items`, followed by any whose items
+// aren't listed, in their current order.
+- (NSArray<PSMTabBarCell *> *)tabCells:(NSArray<PSMTabBarCell *> *)cells
+                              sortedBy:(NSArray<NSTabViewItem *> *)items {
+    NSMapTable<NSTabViewItem *, NSNumber *> *positions =
+        [NSMapTable mapTableWithKeyOptions:(NSMapTableObjectPointerPersonality | NSMapTableStrongMemory)
+                              valueOptions:NSMapTableStrongMemory];
+    [items enumerateObjectsUsingBlock:^(NSTabViewItem *item, NSUInteger idx, BOOL *stop) {
+        [positions setObject:@(idx) forKey:item];
+    }];
+    NSMutableArray<PSMTabBarCell *> *tabCells = [NSMutableArray array];
+    for (PSMTabBarCell *cell in cells) {
+        if (![cell isTabGroupChip]) {
+            [tabCells addObject:cell];
+        }
+    }
+    // Unlisted cells sort after listed ones, keeping their current order.
+    NSMapTable<PSMTabBarCell *, NSNumber *> *keys =
+        [NSMapTable mapTableWithKeyOptions:(NSMapTableObjectPointerPersonality | NSMapTableStrongMemory)
+                              valueOptions:NSMapTableStrongMemory];
+    [tabCells enumerateObjectsUsingBlock:^(PSMTabBarCell *cell, NSUInteger idx, BOOL *stop) {
+        NSNumber *position = cell.representedObject ? [positions objectForKey:cell.representedObject] : nil;
+        [keys setObject:@(position ? position.unsignedIntegerValue : items.count + idx) forKey:cell];
+    }];
+    return [tabCells sortedArrayUsingComparator:^NSComparisonResult(PSMTabBarCell *lhs, PSMTabBarCell *rhs) {
+        return [[keys objectForKey:lhs] compare:[keys objectForKey:rhs]];
+    }];
+}
+
+- (void)setDisplayOrder:(NSArray<NSTabViewItem *> *)displayOrder {
+    // _displayOrder is nil until an order is first set. -isEqualToArray: is declared nonnull
+    // and returns NO for nil.
+    if (displayOrder == _displayOrder ||
+        (_displayOrder && [displayOrder isEqualToArray:_displayOrder])) {
+        return;
+    }
+    DLog(@"Display order changes to %@", displayOrder);
+    [_displayOrder release];
+    _displayOrder = [displayOrder copy];
+    [self removeAllTabGroupChipCells];
+    [self normalizeTabGroupChipCells];
+    [self update:NO];
 }
 
 - (void)setIsPinned:(BOOL)pinned forTabViewItem:(NSTabViewItem *)tabViewItem {

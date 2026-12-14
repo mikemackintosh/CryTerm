@@ -8,10 +8,10 @@
 
 #import "VT100Grid.h"
 
-#import <stdatomic.h>
 
 #import "DebugLogging.h"
 #import "iTermEncoderAdapter.h"
+#import "iTermGeneration.h"
 #import "iTermExternalAttributeIndex.h"
 #import "iTermMetadata.h"
 #import "CVector.h"
@@ -29,6 +29,10 @@ static NSString *const kGridScrollRegionRowsKey = @"Scroll Region Rows";
 static NSString *const kGridScrollRegionColumnsKey = @"Scroll Region Columns";
 static NSString *const kGridUseScrollRegionColumnsKey = @"Use Scroll Region Columns";
 static NSString *const kGridSizeKey = @"Size";
+static NSString *const kGridWrapPendingAtMarginKey = @"Wrap Pending At Margin";
+// The key in the encoded grid. Older versions ignore it and read the cursor alone, so a wrap
+// pending at a margin restores there as a cursor right of the margin.
+static NSString *const kGridEncodedWrapPendingAtMarginKey = @"wrapPendingAtMargin";
 
 #define MEDIAN(min_, mid_, max_) MAX(MIN(mid_, max_), min_)
 
@@ -42,35 +46,43 @@ static NSString *const kGridSizeKey = @"Size";
 // on any mutation that -encode: serializes (cell content, cursor, scroll
 // regions, size, saved default char) and preserved across copies so a synced or
 // copied grid keeps its content identity. It is persisted in the POD by -encode:
-// and restored by -initWithDictionary:..., which bumps the global minimum so a
-// restored value stays above anything already written (so the delta encoder does
-// not have to self-heal). This mirrors LineBlock's block.generation exactly. The
-// grid nodes use new keys (PrimaryGridV2/AltGridV2) so pre-upgrade AlwaysEncode
-// nodes, whose generations live in a different (per-save +1) namespace, are
-// orphaned rather than colliding with this counter.
-static _Atomic int64_t gVT100GridNextContentGeneration = 1;
-
-static int64_t VT100GridAllocateContentGeneration(void) {
-    return atomic_fetch_add_explicit(&gVT100GridNextContentGeneration, 1, memory_order_relaxed);
-}
-
+// and restored by -initWithDictionary:..., so an unchanged restored grid is not
+// rewritten. Values come from the shared counter in iTermGeneration.h, which
+// keeps them distinct from anything already in the db. The grid nodes use new
+// keys (PrimaryGridV2/AltGridV2) so pre-upgrade AlwaysEncode nodes are orphaned
+// rather than compared against this counter.
+//
 // Bump *generation to a fresh value to record that something -encode: serializes
 // changed. A plain C function taking the ivar by pointer rather than an
 // Objective-C method because the callers (per-cell dirtying, cursor moves) are
 // hot and this avoids objc_msgSend on those paths.
 static inline void VT100GridDidChangeContent(int64_t *generation) {
-    *generation = VT100GridAllocateContentGeneration();
+    *generation = iTermGenerationNext();
 }
 
-// Ensure future allocations exceed minValue so a generation restored from saved
-// state stays above anything previously written to the db.
-static void VT100GridSetMinimumContentGeneration(int64_t minValue) {
-    int64_t expected = atomic_load_explicit(&gVT100GridNextContentGeneration, memory_order_relaxed);
-    while (expected < minValue &&
-           !atomic_compare_exchange_weak_explicit(&gVT100GridNextContentGeneration, &expected, minValue,
-                                                  memory_order_relaxed, memory_order_relaxed)) {
-        // expected is updated by compare_exchange_weak on failure.
+static BOOL VT100GridCellIsImage(screen_char_t c) {
+    return c.image && !c.virtualPlaceholder;
+}
+
+static BOOL VT100GridLineContainsImage(const screen_char_t *line, int width) {
+    for (int i = 0; i < width; i++) {
+        if (VT100GridCellIsImage(line[i])) {
+            return YES;
+        }
     }
+    return NO;
+}
+
+// Returns whether the line has any image cell.
+static BOOL VT100GridAddImageCodes(const screen_char_t *line, int width, NSMutableIndexSet *codes) {
+    BOOL found = NO;
+    for (int i = 0; i < width; i++) {
+        if (VT100GridCellIsImage(line[i])) {
+            [codes addIndex:line[i].code];
+            found = YES;
+        }
+    }
+    return found;
 }
 
 @implementation VT100Grid {
@@ -80,6 +92,8 @@ static void VT100GridSetMinimumContentGeneration(int64_t minValue) {
     NSMutableArray<VT100LineInfo *> *lineInfos_;  // Array of VT100LineInfo.
     __weak id<VT100GridDelegate> delegate_;
     VT100GridCoord cursor_;
+    // See the wrapPendingAtMargin property. Only set while cursor_.x < size_.width.
+    BOOL _wrapPendingAtMargin;
     VT100GridRange scrollRegionRows_;
     VT100GridRange scrollRegionCols_;
     BOOL useScrollRegionCols_;
@@ -99,7 +113,7 @@ static void VT100GridSetMinimumContentGeneration(int64_t minValue) {
     BOOL _bidiDirty;  // Did _bidiInfo change?
     // Number of lines counting from the top that we know are DWC-free.
     int _knownDWCFreeLines;
-    // See gVT100GridNextContentGeneration. Identifies this grid's encoded content
+    // See VT100GridDidChangeContent. Identifies this grid's encoded content
     // for restorable-state delta encoding.
     int64_t _contentGeneration;
     // Scroll region read from a saved state, kept until the restored grid has
@@ -125,6 +139,7 @@ static void VT100GridSetMinimumContentGeneration(int64_t minValue) {
 - (instancetype)initWithSize:(VT100GridSize)size delegate:(id<VT100GridDelegate>)delegate {
     self = [super init];
     if (self) {
+        _contentGeneration = iTermGenerationNext();
         delegate_ = delegate;
         [self setSize:size withSideEffects:NO];
         scrollRegionRows_ = VT100GridRangeMake(0, size_.height);
@@ -138,6 +153,7 @@ static void VT100GridSetMinimumContentGeneration(int64_t minValue) {
                           delegate:(id<VT100GridDelegate>)delegate {
     self = [super init];
     if (self) {
+        _contentGeneration = iTermGenerationNext();
         delegate_ = delegate;
         NSArray<NSString *> *requiredKeys = @[ @"size", @"cursor" ];
         for (NSString *requiredKey in requiredKeys) {
@@ -202,6 +218,9 @@ static void VT100GridSetMinimumContentGeneration(int64_t minValue) {
             [lineInfos_[idx.integerValue] setExternalAttributeIndex:ea];
         }];
         cursor_ = [NSDictionary castFrom:dictionary[@"cursor"]].gridCoord;
+        _wrapPendingAtMargin = ([NSNumber castFrom:dictionary[kGridEncodedWrapPendingAtMarginKey]].boolValue &&
+                                cursor_.x > 0 &&
+                                cursor_.x < size_.width);
         scrollRegionRows_ = [NSDictionary castFrom:dictionary[@"scrollRegionRows"]].gridRange;
         scrollRegionCols_ = [NSDictionary castFrom:dictionary[@"scrollRegionCols"]].gridRange;
         useScrollRegionCols_ = [NSNumber castFrom:dictionary[@"useScrollRegionCols"]].boolValue;
@@ -210,21 +229,23 @@ static void VT100GridSetMinimumContentGeneration(int64_t minValue) {
             memmove(&savedDefaultChar_, data.bytes, sizeof(savedDefaultChar_));
         }
         _preferredCursorPosition = cursor_;
+        // Lines saved before imageFound existed decode with it set, and states older than
+        // per-line metadata have none, so get it right for the screen once, here.
+        [self updateMayContainImageOnAllLines];
         _haveSavedScrollRegion = YES;
         _savedScrollRegionGridSize = size_;
         _savedScrollRegionRows = scrollRegionRows_;
         _savedScrollRegionCols = scrollRegionCols_;
         _savedUseScrollRegionCols = useScrollRegionCols_;
         [self markAllCharsDirty:YES updateTimestamps:NO];
-        // Restore the content generation from the POD (the value -encode: wrote), and
-        // bump the global minimum so future allocations stay above it and the delta
-        // encoder never has to self-heal. A pre-upgrade save lacks this key; such a
-        // grid starts at 0 and is re-saved under the new (…V2) key as a fresh node,
-        // so no migration fallback is needed.
+        // Restore the content generation from the POD (the value -encode: wrote) so an
+        // unchanged restored grid is not rewritten, and raise the shared floor so future
+        // allocations stay above it. A pre-upgrade save lacks this key; such a grid keeps
+        // the fresh value assigned above and is re-saved under the new (…V2) key.
         NSNumber *savedContentGeneration = [NSNumber castFrom:dictionary[@"contentGeneration"]];
         if (savedContentGeneration) {
             _contentGeneration = savedContentGeneration.longLongValue;
-            VT100GridSetMinimumContentGeneration(_contentGeneration + 1);
+            iTermGenerationRaiseFloorAbove(_contentGeneration);
         }
     }
     return self;
@@ -396,6 +417,53 @@ NS_INLINE int VT100GridLineInfoIndex(VT100Grid *self, int lineNumber) {
                       to:(int)lastLine {
     for (int y = MAX(0, firstLine); y <= MIN(lastLine, size_.height - 1); y++) {
         [self setLineAttribute:lineAttribute onLine:y];
+    }
+}
+
+static inline BOOL VT100GridCharsHaveSameColors(const screen_char_t *a, const screen_char_t *b) {
+    return (a->foregroundColor == b->foregroundColor &&
+            a->fgGreen == b->fgGreen &&
+            a->fgBlue == b->fgBlue &&
+            a->foregroundColorMode == b->foregroundColorMode &&
+            a->backgroundColor == b->backgroundColor &&
+            a->bgGreen == b->bgGreen &&
+            a->bgBlue == b->bgBlue &&
+            a->backgroundColorMode == b->backgroundColorMode);
+}
+
+- (iTermExternalAttribute *)externalAttributeForFillChar:(const screen_char_t *)c {
+    if (c->foregroundColorMode != ColorModeExternal && c->backgroundColorMode != ColorModeExternal) {
+        return nil;
+    }
+    if (!VT100GridCharsHaveSameColors(c, &_defaultChar)) {
+        return nil;
+    }
+    return [delegate_ gridDefaultExternalAttribute];
+}
+
+// Lines cleared by copying defaultChar lose their external attributes when their
+// metadata is reset. Give them the dual-mode attribute, if any.
+- (void)setFillExternalAttribute:(iTermExternalAttribute *)ea onClearedLine:(int)lineNumber {
+    [[self externalAttributesOnLine:lineNumber createIfNeeded:YES] setAttributes:ea
+                                                                             at:0
+                                                                          count:size_.width];
+}
+
+// Gives fillEA to cells on the line that have fill's colors but no external
+// attribute: cells left holding the fill character after content was copied
+// over part of the row. Content cells with dual-mode colors already have one.
+- (void)setFillExternalAttribute:(iTermExternalAttribute *)fillEA
+       onUnattributedCellsOfLine:(int)lineNumber
+                            like:(const screen_char_t *)fill {
+    const screen_char_t *line = [self immutableScreenCharsAtLineNumber:lineNumber];
+    iTermExternalAttributeIndex *eaIndex = [self externalAttributesOnLine:lineNumber createIfNeeded:YES];
+    for (int x = 0; x < size_.width; x++) {
+        if (eaIndex[x] != nil) {
+            continue;
+        }
+        if (VT100GridCharsHaveSameColors(&line[x], fill)) {
+            [eaIndex setAttributes:fillEA at:x count:1];
+        }
     }
 }
 
@@ -597,7 +665,66 @@ NS_INLINE int VT100GridLineInfoIndex(VT100Grid *self, int lineNumber) {
     return x;
 }
 
+- (BOOL)wrapPendingAtMargin {
+    return _wrapPendingAtMargin;
+}
+
+- (BOOL)wrapPending {
+    return _wrapPendingAtMargin || cursor_.x >= size_.width;
+}
+
+- (int)pendingWrapAwareCursorX {
+    if (self.wrapPending) {
+        return MAX(0, cursor_.x - 1);
+    }
+    return cursor_.x;
+}
+
+// Clears the flag without moving the cursor. Every cursor setter calls this: a cursor placed
+// anywhere, even right of the right margin, is an ordinary position with nothing pending.
+- (void)clearWrapPendingAtMargin {
+    if (_wrapPendingAtMargin) {
+        _wrapPendingAtMargin = NO;
+        VT100GridDidChangeContent(&_contentGeneration);
+    }
+}
+
+- (void)setWrapPendingAtMargin {
+    ITAssertWithMessage(cursor_.x > 0 && cursor_.x < size_.width,
+                        @"A wrap pending at a margin needs the cursor inside the screen, not at %d of %d",
+                        cursor_.x, size_.width);
+    if (!_wrapPendingAtMargin) {
+        _wrapPendingAtMargin = YES;
+        VT100GridDidChangeContent(&_contentGeneration);
+    }
+}
+
+- (void)cancelPendingWrap {
+    if (!self.wrapPending) {
+        return;
+    }
+    DLog(@"Cancel pending wrap at x=%d", cursor_.x);
+    self.cursorX = self.pendingWrapAwareCursorX;
+}
+
+- (void)makeWrapPendingAtCursor {
+    if (self.wrapPending) {
+        return;
+    }
+    if (cursor_.x == size_.width - 1) {
+        self.cursorX = size_.width;
+        return;
+    }
+    if (useScrollRegionCols_ &&
+        cursor_.x == self.rightMargin &&
+        cursor_.x >= self.leftMargin) {
+        self.cursorX = cursor_.x + 1;
+        [self setWrapPendingAtMargin];
+    }
+}
+
 - (void)setCursorX:(int)cursorX {
+    [self clearWrapPendingAtMargin];
     int newX = [self clampedCursorX:MIN(size_.width, MAX(0, cursorX)) onLine:cursor_.y];
     if (newX != cursor_.x) {
         DLog(@"Move cursor x to %d (requested %d)", newX, cursorX);
@@ -611,6 +738,11 @@ NS_INLINE int VT100GridLineInfoIndex(VT100Grid *self, int lineNumber) {
 }
 
 - (void)setCursorY:(int)cursorY resetDWCCount:(BOOL)resetDWCCount {
+    if (_wrapPendingAtMargin) {
+        // Moving to another row keeps the column, which is the margin's, not the one right of it.
+        cursor_.x -= 1;
+        [self clearWrapPendingAtMargin];
+    }
     int prev = cursor_.y;
     cursor_.y = MIN(size_.height - 1, MAX(0, cursorY));
     if (cursorY != prev) {
@@ -624,6 +756,7 @@ NS_INLINE int VT100GridLineInfoIndex(VT100Grid *self, int lineNumber) {
 }
 
 - (void)setCursor:(VT100GridCoord)coord {
+    [self clearWrapPendingAtMargin];
     const int y = MIN(size_.height - 1, MAX(0, coord.y));
     int x = MIN(size_.width, MAX(0, coord.x));
     x = [self clampedCursorX:x onLine:y];
@@ -637,6 +770,7 @@ NS_INLINE int VT100GridLineInfoIndex(VT100Grid *self, int lineNumber) {
 }
 
 - (void)setCursorWithoutInvalidatingDWCFreeLineCount:(VT100GridCoord)coord {
+    [self clearWrapPendingAtMargin];
     const int y = MIN(size_.height - 1, MAX(0, coord.y));
     const int newX = [self clampedCursorX:MIN(size_.width, MAX(0, coord.x)) onLine:y];
     if (newX != cursor_.x) {
@@ -775,8 +909,10 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
     if (numLines > 0) {
         lengthOfNextLine = [self lengthOfLineNumber:0];
     }
+    NSMutableIndexSet *imageCodes = nil;
     for (i = 0; i < numLines; ++i) {
         const screen_char_t *line = [self immutableScreenCharsAtLineNumber:i];
+        [self addImageCodesOnLine:i to:&imageCodes];
         int currentLineLength = lengthOfNextLine;
         if (i + 1 < size_.height) {
             lengthOfNextLine = [self lengthOfLine:[self immutableScreenCharsAtLineNumber:i+1]];
@@ -829,6 +965,7 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
 #endif
     }
     [lineBuffer commitLastBlock];
+    [self reportImageCodes:imageCodes appendedToLineBuffer:lineBuffer];
 
     return numLines;
 }
@@ -882,7 +1019,9 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
     CTVector(iTermAppendItem) items;
     const int width = self.size.width;
     CTVectorCreate(&items, y);
+    NSMutableIndexSet *imageCodes = nil;
     for (int i = 0; i < y; i++) {
+        [self addImageCodesOnLine:i to:&imageCodes];
         const screen_char_t *line = VT100GridScreenCharsAtLine(self, i);
         const screen_char_t continuation = line[width];
         iTermAppendItem item = {
@@ -912,15 +1051,19 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
         if (item.length > 0) {
             DLog(@"Scroll partial line %d with cursor into linebuffer: %@", y, ScreenCharArrayToStringDebug(item.buffer, item.length));
             CTVectorAppend(&items, item);
+            [self addImageCodesOnLine:y to:&imageCodes];
         }
     }
     [lineBuffer appendLines:&items width:width];
+    CTVectorDestroy(&items);
+    [self reportImageCodes:imageCodes appendedToLineBuffer:lineBuffer];
     screenTop_ = (screenTop_ + y) % size_.height;
     _haveScrolled = YES;
 
     // Clear the bottom lines which have scrolled in.
     const int height = self.size.height;
     const screen_char_t *first = nil;
+    iTermExternalAttribute *fillEA = [self externalAttributeForFillChar:&_defaultChar];
     for (int i = 0; i <= y; i++) {
         const int line = height - i - 1;
         screen_char_t *chars = VT100GridScreenCharsAtLine(self, line);
@@ -932,6 +1075,9 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
         }
         const int j = VT100GridLineInfoIndex(self, line);
         [lineInfos_[j] resetMetadata];
+        if (fillEA) {
+            [self setFillExternalAttribute:fillEA onClearedLine:line];
+        }
     }
 
     // Advance the generation of the recycled (now-blank) lines. setAllDirty:YES
@@ -971,6 +1117,10 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
         const int i = VT100GridLineInfoIndex(self, size_.height - 1);
         if (i >= 0) {
             [lineInfos_[i] resetMetadata];
+            iTermExternalAttribute *fillEA = [self externalAttributeForFillChar:&_defaultChar];
+            if (fillEA) {
+                [self setFillExternalAttribute:fillEA onClearedLine:size_.height - 1];
+            }
         }
     }
 
@@ -1006,14 +1156,22 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
         if (sentToLineBuffer) {
             *sentToLineBuffer = YES;
         }
+        if (!lineBuffer) {
+            [delegate_ gridWillScrollUpRowsFrom:0 through:size_.height - 1 grid:self intoLineBuffer:NO];
+        }
         return [self scrollWholeScreenUpIntoLineBuffer:lineBuffer
                                    unlimitedScrollback:unlimitedScrollback];
     } else {
         // Scroll a region
 
         int numLinesDropped = 0;
+        const BOOL appendsToLineBuffer = (scrollTop == 0 && useScrollbackWithRegion && ![self haveColumnScrollRegion]);
+        [delegate_ gridWillScrollUpRowsFrom:scrollTop
+                                    through:scrollBottom
+                                       grid:self
+                             intoLineBuffer:appendsToLineBuffer && lineBuffer != nil];
         // Not scrolling the whole screen.
-        if (scrollTop == 0 && useScrollbackWithRegion && ![self haveColumnScrollRegion]) {
+        if (appendsToLineBuffer) {
             // A line is being scrolled off the top of the screen so add it to
             // the scrollback buffer.
             if (sentToLineBuffer) {
@@ -1128,7 +1286,9 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
         // Don't allow cursor to wrap around the left margin when there is a
         // column scroll region. If the cursor begins at/right of the left margin, it stops at the
         // left margin. If the cursor begins left of the left margin, it stops at the left edge.
-        int x = cursor_.x - n * step;
+        // A count beyond the width reaches the margin like the width does; clamping it keeps
+        // n * step from overflowing.
+        int x = cursor_.x - MIN(n, size_.width) * step;
         const int leftMargin = [self leftMargin];
 
         int limit;
@@ -1165,7 +1325,9 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
             }
         } else {
             // Move as far as the left margin
-            int x = MAX(0, cursor_.x - n * step);
+            // n may exceed the width (it carries over wrapped lines), but this step can move at
+            // most to the left edge. Clamping keeps n * step from overflowing.
+            int x = MAX(0, cursor_.x - MIN(n, size_.width) * step);
             int moved = self.cursorX - x;
             n -= moved / step;
             self.cursorX = x;
@@ -1174,8 +1336,12 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
 }
 
 - (void)moveCursorRight:(int)n {
+    // A cursor with a wrap pending at the right margin is on the margin, not right of it.
+    [self cancelPendingWrap];
     const int step = [self currentLineIsDoubleWidth] ? 2 : 1;
-    int x = cursor_.x + n * step;
+    // A count beyond the width stops at the margin like the width does; clamping it keeps the
+    // sum from overflowing.
+    int x = cursor_.x + MIN(n, size_.width) * step;
     int rightMargin = [self rightMargin];
     if (cursor_.x > rightMargin) {
         rightMargin = size_.width - 1;
@@ -1186,6 +1352,7 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
 }
 
 - (void)moveCursorUp:(int)n {
+    [self cancelPendingWrap];
     const int scrollTop = self.topMargin;
     int y = MAX(0, MIN(size_.height - 1, cursor_.y - n));
     int x = MIN(cursor_.x, size_.width - 1);
@@ -1198,8 +1365,11 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
 }
 
 - (void)moveCursorDown:(int)n {
+    [self cancelPendingWrap];
     const int scrollBottom = self.bottomMargin;
-    int y = MAX(0, MIN(size_.height - 1, cursor_.y + n));
+    // A count beyond the height stops at the edge like the height does; clamping it keeps the
+    // sum from overflowing.
+    int y = MAX(0, MIN(size_.height - 1, cursor_.y + MIN(n, size_.height)));
     int x = MIN(cursor_.x, size_.width - 1);
     if (cursor_.y <= scrollBottom) {
         [self setCursor:VT100GridCoordMake(x,
@@ -1266,13 +1436,20 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
     if (unsafeFrom.x > unsafeTo.x || unsafeFrom.y > unsafeTo.y) {
         return;
     }
+    if (!attrs) {
+        attrs = [self externalAttributeForFillChar:&c];
+    }
     if (c.complexChar || c.code > 127) {
         [self resetDWCFreeCount];
     }
     const VT100GridCoord from = [self clamp:unsafeFrom];
     const VT100GridCoord to = [self clamp:unsafeTo];
+    const BOOL isImage = VT100GridCellIsImage(c);
     for (int y = MAX(0, from.y); y <= MIN(to.y, size_.height - 1); y++) {
         screen_char_t *line = [self screenCharsAtLineNumber:y];
+        if (isImage) {
+            [self setMayContainImage:YES onLine:y];
+        }
         [self erasePossibleDoubleWidthCharInLineNumber:y startingAtOffset:from.x - 1 withChar:c];
         [self erasePossibleDoubleWidthCharInLineNumber:y startingAtOffset:to.x withChar:c];
         const int minX = MAX(0, from.x);
@@ -1299,6 +1476,51 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
                          count:maxX - minX + 1];
     }
     [self markCharsDirty:YES inRectFrom:from to:to];
+}
+
+#pragma mark - Inline images
+
+// Adds the image codes on a line whose mayContainImage is set, creating *codes if needed. A line
+// without the flag costs one test and its cells aren't read. A flagged line whose image cells have
+// all been drawn over loses the flag, so it isn't scanned again.
+- (void)addImageCodesOnLine:(int)lineNumber to:(NSMutableIndexSet **)codes {
+    VT100LineInfo *lineInfo = [self lineInfoAtLineNumber:lineNumber];
+    if (!lineInfo.mayContainImage) {
+        return;
+    }
+    if (!*codes) {
+        *codes = [NSMutableIndexSet indexSet];
+    }
+    if (!VT100GridAddImageCodes([self immutableScreenCharsAtLineNumber:lineNumber], size_.width, *codes)) {
+        lineInfo.mayContainImage = NO;
+    }
+}
+
+- (void)reportImageCodes:(NSIndexSet *)codes appendedToLineBuffer:(LineBuffer *)lineBuffer {
+    if (codes.count == 0) {
+        return;
+    }
+    DLog(@"Image codes appended to line buffer: %@", codes);
+    [delegate_ gridDidAppendImageCodes:codes toLineBuffer:lineBuffer];
+}
+
+- (void)setMayContainImage:(BOOL)mayContainImage onLine:(int)lineNumber {
+    [self lineInfoAtLineNumber:lineNumber].mayContainImage = mayContainImage;
+}
+
+- (NSIndexSet *)imageCodesOnScreen {
+    NSMutableIndexSet *codes = [NSMutableIndexSet indexSet];
+    for (int y = 0; y < size_.height; y++) {
+        [self addImageCodesOnLine:y to:&codes];
+    }
+    return codes;
+}
+
+- (void)updateMayContainImageOnAllLines {
+    for (int y = 0; y < size_.height; y++) {
+        [self setMayContainImage:VT100GridLineContainsImage([self immutableScreenCharsAtLineNumber:y], size_.width)
+                          onLine:y];
+    }
 }
 
 - (void)setMetadata:(iTermMetadata)metadata forLine:(int)lineNumber {
@@ -1376,6 +1598,7 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
             case VT100GraphicRenditionSideEffectUpdateExternalAttributes:
                 updatedAttr = [iTermExternalAttribute attributeHavingUnderlineColor:rendition.hasUnderlineColor
                                                                      underlineColor:rendition.underlineColor
+                                                                           overline:rendition.overline
                                                                                 url:updatedAttr.url
                                                                         blockIDList:updatedAttr.blockIDList
                                                                         controlCode:updatedAttr.controlCodeNumber
@@ -1385,6 +1608,7 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
             case VT100GraphicRenditionSideEffectSkip2AndUpdateExternalAttributes:
                 updatedAttr = [iTermExternalAttribute attributeHavingUnderlineColor:rendition.hasUnderlineColor
                                                                      underlineColor:rendition.underlineColor
+                                                                           overline:rendition.overline
                                                                                 url:updatedAttr.url
                                                                         blockIDList:updatedAttr.blockIDList
                                                                         controlCode:updatedAttr.controlCodeNumber
@@ -1395,6 +1619,7 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
             case VT100GraphicRenditionSideEffectSkip4AndUpdateExternalAttributes:
                 updatedAttr = [iTermExternalAttribute attributeHavingUnderlineColor:rendition.hasUnderlineColor
                                                                      underlineColor:rendition.underlineColor
+                                                                           overline:rendition.overline
                                                                                 url:updatedAttr.url
                                                                         blockIDList:updatedAttr.blockIDList
                                                                         controlCode:updatedAttr.controlCodeNumber
@@ -1449,6 +1674,7 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
         [eaIndex mutateAttributesFrom:from.x to:to.x block:^iTermExternalAttribute * _Nullable(iTermExternalAttribute * _Nullable old) {
             return [iTermExternalAttribute attributeHavingUnderlineColor:old.hasUnderlineColor
                                                           underlineColor:old.underlineColor
+                                                                overline:old.overline
                                                                      url:url
                                                              blockIDList:old.blockIDList
                                                              controlCode:old.controlCodeNumber
@@ -1469,6 +1695,7 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
                             block:^iTermExternalAttribute * _Nullable(iTermExternalAttribute * _Nullable old) {
         return [iTermExternalAttribute attributeHavingUnderlineColor:old.hasUnderlineColor
                                                       underlineColor:old.underlineColor
+                                                            overline:old.overline
                                                                  url:old.url
                                                          blockIDList:blockIDList
                                                          controlCode:old.controlCodeNumber
@@ -1480,15 +1707,27 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
                       to:VT100GridCoordMake(self.size.width - 1, line)];
 }
 
-- (void)copyDirtyFromGrid:(VT100Grid *)otherGrid  didScroll:(BOOL)didScroll {
+- (BOOL)copyDirtyFromGrid:(VT100Grid *)otherGrid  didScroll:(BOOL)didScroll {
     if (otherGrid == self) {
-        return;
+        return NO;
     }
+    // The source's content generation as of the previous copy, which this grid
+    // adopted then (below). Captured before anything here can bump ours.
+    const int64_t previousContentGeneration = _contentGeneration;
     [self resetDWCFreeCount];
     const BOOL sizeChanged = !VT100GridSizeEquals(self.size, otherGrid.size);
+    // didScroll stays set until a sync that resets the scrollback overflow, so
+    // syncs in between copy every line again. Report those copies as a change
+    // only if the content actually changed since the previous copy. Lines the
+    // source marked dirty count either way, since some redraw-only changes
+    // (like the cursor shape) don't advance the content generation.
+    BOOL changed = sizeChanged || (didScroll && otherGrid->_contentGeneration != previousContentGeneration);
     [self setSize:otherGrid.size];
     for (int i = 0; i < size_.height; i++) {
         const VT100GridRange dirtyRange = [otherGrid dirtyRangeForLine:i];
+        if (dirtyRange.length > 0) {
+            changed = YES;
+        }
         if (didScroll || sizeChanged || dirtyRange.length > 0) {
             screen_char_t *dest = [self screenCharsAtLineNumber:i];
             const screen_char_t *source = [otherGrid immutableScreenCharsAtLineNumber:i];
@@ -1520,6 +1759,7 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
     // is stable, so an unchanged grid stays skippable by the delta encoder.
     _contentGeneration = otherGrid->_contentGeneration;
     [otherGrid resetBidiDirty];
+    return changed;
 }
 
 - (int)scrollLeft {
@@ -1578,7 +1818,13 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
             widthOffset = 0;
         }
 
-        if (useScrollRegionCols_ && cursor_.x <= scrollRight + 1) {
+        // A wrap pending at the right margin leaves the cursor at scrollRight + 1, which is
+        // otherwise a column outside the margins.
+        const BOOL wrapPendingAtMargin = _wrapPendingAtMargin;
+        // Where a wrap goes. A run that started outside the margins and wraps at the right edge
+        // also goes to the left margin of the next line, as in xterm.
+        const int wrapX = useScrollRegionCols_ ? scrollLeft : 0;
+        if (useScrollRegionCols_ && (cursor_.x <= scrollRight || wrapPendingAtMargin)) {
             // If the cursor is left of the right margin,
             // the text run stops (or wraps) at right margin.
             // And if a text run wraps at the right margin,
@@ -1597,9 +1843,14 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
             leftMargin = 0;
             rightMargin = size_.width;
         }
-        if (cursor_.x >= rightMargin - widthOffset) {
+        // Only a wrap from the right edge to the left edge continues the line. A wrap to a left
+        // margin skips the columns left of it, so the line ends hard.
+        const BOOL wrapContinuesLine = (leftMargin == 0 && rightMargin == size_.width && wrapX == 0 &&
+                                        !wrapPendingAtMargin);
+        // A wrap pending at a margin is still pending after the margins are turned off.
+        if (wrapPendingAtMargin || cursor_.x >= rightMargin - widthOffset) {
             if (wraparound) {
-                if (leftMargin == 0 && rightMargin == size_.width) {
+                if (wrapContinuesLine) {
                     // Set the continuation marker
                     screen_char_t* prevLine = VT100GridScreenCharsAtLine(self, cursor_.y);
                     BOOL splitDwc = (cursor_.x == size_.width - 1);
@@ -1609,7 +1860,7 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
                         ScreenCharSetDWC_SKIP(&prevLine[size_.width - 1]);
                     }
                 }
-                self.cursorX = leftMargin;
+                self.cursorX = wrapX;
                 // Advance to the next line
                 numDropped += [self moveCursorDownOneLineScrollingIntoLineBuffer:lineBuffer
                                                              unlimitedScrollback:unlimitedScrollback
@@ -1626,8 +1877,9 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
                 // rightmost position. Move the cursor to the end of the line
                 // and insert the last character there.
 
-                // Cause the loop to end after this character.
-                int newCursorX = rightMargin - 1;
+                // Cause the loop to end after this character. With a wrap pending at a margin
+                // that is no longer in use, the last column is still the margin's.
+                int newCursorX = wrapPendingAtMargin ? cursor_.x - 1 : rightMargin - 1;
 
                 idx = len - 1;
                 if (ScreenCharIsDWC_RIGHT(buffer[idx]) && idx > startIdx) {
@@ -1797,6 +2049,12 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
                               to:VT100GridCoordMake(cursor_.x + charsToInsert, lineNumber)];
         }
         self.cursorX = newx;
+        if (wraparound && newx == rightMargin && rightMargin < size_.width) {
+            // Filled the margins up to the right margin, which is left of the last column. The
+            // cursor is now right of the margin, and only this flag says that a wrap is pending
+            // rather than that the cursor is in that column.
+            [self setWrapPendingAtMargin];
+        }
         idx += charsToInsert;
 
         // Overwrote some stuff that was already on the screen leaving behind the
@@ -1824,10 +2082,12 @@ makeCursorLineSoft:(BOOL)makeCursorLineSoft {
         // the rightmost column.
         if (cursor_.x >= effective_width && ansi) {
             if (wraparound) {
-                //set the wrapping flag
-                aLine[size_.width] = defaultChar;
-                aLine[size_.width].code = ((effective_width == size_.width) ? EOL_SOFT : EOL_DWC);
-                self.cursorX = leftMargin;
+                if (wrapContinuesLine) {
+                    //set the wrapping flag
+                    aLine[size_.width] = defaultChar;
+                    aLine[size_.width].code = ((effective_width == size_.width) ? EOL_SOFT : EOL_DWC);
+                }
+                self.cursorX = wrapX;
                 numDropped += [self moveCursorDownOneLineScrollingIntoLineBuffer:lineBuffer
                                                              unlimitedScrollback:unlimitedScrollback
                                                          useScrollbackWithRegion:useScrollbackWithRegion
@@ -1936,12 +2196,13 @@ externalAttributeIndex:(iTermExternalAttributeIndex *)ea {
     iTermExternalAttributeIndex *eaIndex = [self externalAttributesOnLine:startCoord.y
                                                            createIfNeeded:NO];
     if (startCoord.x >= leftMargin &&
-        startCoord.x < rightMargin &&
+        startCoord.x <= rightMargin &&
         startCoord.y >= 0 &&
         startCoord.y < size_.height) {
         int lineNumber = startCoord.y;
         int n = numberOfCharactersToDelete;
-        if (n + startCoord.x > rightMargin) {
+        // Compare without adding, which could overflow for a huge count.
+        if (n > rightMargin - startCoord.x) {
             n = rightMargin - startCoord.x + 1;
         }
 
@@ -2004,7 +2265,9 @@ externalAttributeIndex:(iTermExternalAttributeIndex *)ea {
 
 - (void)moveContentLeft:(int)n {
     int x = 0;
-    if (self.useScrollRegionCols && self.cursorX >= self.leftMargin && self.cursorX <= self.rightMargin) {
+    // A cursor with a wrap pending at the right margin is on the margin, inside the region.
+    const int cursorX = self.pendingWrapAwareCursorX;
+    if (self.useScrollRegionCols && cursorX >= self.leftMargin && cursorX <= self.rightMargin) {
         // Cursor is within the scroll region so move the content within the scroll region.
         x = self.leftMargin;
     }
@@ -2015,7 +2278,9 @@ externalAttributeIndex:(iTermExternalAttributeIndex *)ea {
 
 - (void)moveContentRight:(int)n {
     int x = 0;
-    if (self.useScrollRegionCols && self.cursorX >= self.leftMargin && self.cursorX <= self.rightMargin) {
+    // A cursor with a wrap pending at the right margin is on the margin, inside the region.
+    const int cursorX = self.pendingWrapAwareCursorX;
+    if (self.useScrollRegionCols && cursorX >= self.leftMargin && cursorX <= self.rightMargin) {
         // Cursor is within the scroll region so move the content within the scroll region.
         x = self.leftMargin;
     }
@@ -2107,6 +2372,14 @@ externalAttributeIndex:(iTermExternalAttributeIndex *)ea {
             } else if (sourceRTL) {
                 [[self lineInfoAtLineNumber:destIndex] setRTLFound:YES];
                 [[self lineInfoAtLineNumber:destIndex] setBidiDirection:sourceMetadata.bidiDirection];
+            }
+            // Image cells travel with the content too. A full-width move replaces the whole row;
+            // a partial one only adds to it, so it can't clear the flag.
+            const BOOL sourceMayContainImage = [self lineInfoAtLineNumber:sourceIndex].mayContainImage;
+            if (rect.origin.x == 0 && rect.size.width == size_.width) {
+                [self setMayContainImage:sourceMayContainImage onLine:destIndex];
+            } else if (sourceMayContainImage) {
+                [self setMayContainImage:YES onLine:destIndex];
             }
 
             sourceIndex -= direction;
@@ -2401,6 +2674,8 @@ externalAttributeIndex:(iTermExternalAttributeIndex *)ea {
 
     screen_char_t *defaultLine = [[self lineOfWidth:size_.width
                                      filledWithChar:defaultChar] mutableBytes];
+    // Popped lines rarely fill the width; the rest of each row keeps defaultChar.
+    iTermExternalAttribute *fillEA = [self externalAttributeForFillChar:&defaultChar];
 
     BOOL foundCursor = NO;
     BOOL prevLineStartsWithDoubleWidth = NO;
@@ -2435,6 +2710,9 @@ externalAttributeIndex:(iTermExternalAttributeIndex *)ea {
                                      continuation:&continuation]);
         iTermImmutableMetadataDeriveLineAttributeFromExternalAttributes(&metadata);
         [[self lineInfoAtLineNumber:destLineNumber] setMetadataFromImmutable:metadata];
+        if (fillEA) {
+            [self setFillExternalAttribute:fillEA onUnattributedCellsOfLine:destLineNumber like:&defaultChar];
+        }
         if (cont && dest[size_.width - 1].code == 0 && prevLineStartsWithDoubleWidth) {
             // If you pop a soft-wrapped line that's a character short and the
             // line below it starts with a DWC, it's safe to conclude that a DWC
@@ -2562,6 +2840,7 @@ externalAttributeIndex:(iTermExternalAttributeIndex *)ea {
                 c = '>';
             }
             if (line[x].complexChar) c = 'U';
+            if (line[x].image) c = 'I';
             [dump appendFormat:@"%c", c];
         }
         if (y != size_.height - 1) {
@@ -2695,7 +2974,8 @@ externalAttributeIndex:(iTermExternalAttributeIndex *)ea {
         pos.x < self.leftMargin) {
         return;
     }
-    if (n + pos.x > self.rightMargin) {
+    // Compare without adding, which could overflow for a huge count.
+    if (n > self.rightMargin - pos.x) {
         n = self.rightMargin - pos.x + 1;
     }
     if (n < 1) {
@@ -2769,6 +3049,7 @@ externalAttributeIndex:(iTermExternalAttributeIndex *)ea {
 
 - (NSDictionary *)dictionaryValue {
     return @{ kGridCursorKey: [NSDictionary dictionaryWithGridCoord:cursor_],
+              kGridWrapPendingAtMarginKey: @(_wrapPendingAtMargin),
               kGridScrollRegionRowsKey: [NSDictionary dictionaryWithGridRange:scrollRegionRows_],
               kGridScrollRegionColumnsKey: [NSDictionary dictionaryWithGridRange:scrollRegionCols_],
               kGridUseScrollRegionColumnsKey: @(useScrollRegionCols_),
@@ -2791,6 +3072,9 @@ externalAttributeIndex:(iTermExternalAttributeIndex *)ea {
     // wide when legacy scrollbars are in use.
     if (size.width <= size_.width && size.height <= size_.height) {
         cursor_ = [dict[kGridCursorKey] gridCoord];
+        _wrapPendingAtMargin = ([dict[kGridWrapPendingAtMarginKey] boolValue] &&
+                                cursor_.x > 0 &&
+                                cursor_.x < size_.width);
         scrollRegionRows_ = [dict[kGridScrollRegionRowsKey] gridRange];
         scrollRegionCols_ = [dict[kGridScrollRegionColumnsKey] gridRange];
         useScrollRegionCols_ = [dict[kGridUseScrollRegionColumnsKey] boolValue];
@@ -2799,7 +3083,10 @@ externalAttributeIndex:(iTermExternalAttributeIndex *)ea {
 
 - (void)resetTimestamps {
     for (VT100LineInfo *info in lineInfos_) {
+        // The cells stay, so whether the line may hold an image must too.
+        const BOOL mayContainImage = info.mayContainImage;
         [info resetMetadata];
+        info.mayContainImage = mayContainImage;
     }
     // Per-line metadata (timestamps) is serialized by -encode:. Mark every line
     // dirty so copyDirtyFromGrid: copies the reset metadata into the immutable grid
@@ -2862,6 +3149,7 @@ externalAttributeIndex:(iTermExternalAttributeIndex *)ea {
         @"lines": legacyLines,  // works around a crash pre-3.5 when downgrading with saved state
         @"metadata": metadata,
         @"cursor": [NSDictionary dictionaryWithGridCoord:cursor_],
+        kGridEncodedWrapPendingAtMarginKey: @(_wrapPendingAtMargin),
         @"scrollRegionRows": [NSDictionary dictionaryWithGridRange:scrollRegionRows_],
         @"scrollRegionCols": [NSDictionary dictionaryWithGridRange:scrollRegionCols_],
         @"useScrollRegionCols": @(useScrollRegionCols_),
@@ -3206,6 +3494,9 @@ static const screen_char_t *VT100GridDefaultLine(VT100Grid *self, int width) {
                      width:size_.width
                   metadata:[lineInfo immutableMetadata]
               continuation:line[size_.width]];
+    NSMutableIndexSet *imageCodes = nil;
+    [self addImageCodesOnLine:0 to:&imageCodes];
+    [self reportImageCodes:imageCodes appendedToLineBuffer:lineBuffer];
     int dropped;
     if (!unlimitedScrollback) {
         dropped = [lineBuffer dropExcessLinesWithWidth:size_.width];
@@ -3262,6 +3553,12 @@ static const screen_char_t *VT100GridDefaultLine(VT100Grid *self, int width) {
         VT100GridDidChangeContent(&_contentGeneration);
         lines_ = [self linesWithSize:newSize];
         lineInfos_ = [self lineInfosWithSize:newSize];
+        iTermExternalAttribute *fillEA = [self externalAttributeForFillChar:&_defaultChar];
+        if (fillEA) {
+            for (int y = 0; y < size_.height; y++) {
+                [self setFillExternalAttribute:fillEA onClearedLine:y];
+            }
+        }
 
         scrollRegionRows_.location = MIN(scrollRegionRows_.location, size_.height - 1);
         scrollRegionRows_.length = MIN(scrollRegionRows_.length,
@@ -3272,6 +3569,7 @@ static const screen_char_t *VT100GridDefaultLine(VT100Grid *self, int width) {
                                        size_.width - scrollRegionCols_.location);
 
         cursor_.x = MIN(cursor_.x, size_.width - 1);
+        [self clearWrapPendingAtMargin];
         self.cursorY = MIN(cursor_.y, size_.height - 1);
         [self initializeBidi];
         if (withSideEffects) {
@@ -3519,8 +3817,15 @@ static void DumpBuf(screen_char_t* p, int n) {
                              at:VT100GridCoordMake(i, lineNumber)
                 updateTimestamp:YES];
         }
-        [self eraseExternalAttributesAt:VT100GridCoordMake(offset, lineNumber)
-                                  count:dwcRightOffset - offset + 1];
+        iTermExternalAttribute *fillEA = [self externalAttributeForFillChar:&c];
+        if (fillEA) {
+            [[self externalAttributesOnLine:lineNumber createIfNeeded:YES] setAttributes:fillEA
+                                                                                     at:offset
+                                                                                  count:dwcRightOffset - offset + 1];
+        } else {
+            [self eraseExternalAttributesAt:VT100GridCoordMake(offset, lineNumber)
+                                      count:dwcRightOffset - offset + 1];
+        }
 
         if (offset == 0 && lineNumber > 0) {
             [self erasePossibleSplitDwcAtLineNumber:lineNumber - 1];
@@ -3630,6 +3935,7 @@ static void DumpBuf(screen_char_t* p, int n) {
 // the same.
 - (void)copyMiscellaneousStateTo:(VT100Grid *)theCopy {
     theCopy->cursor_ = cursor_;  // Don't use property to avoid delegate call
+    theCopy->_wrapPendingAtMargin = _wrapPendingAtMargin;
     theCopy.scrollRegionRows = scrollRegionRows_;
     theCopy.scrollRegionCols = scrollRegionCols_;
     theCopy.useScrollRegionCols = useScrollRegionCols_;
@@ -3657,6 +3963,11 @@ static void DumpBuf(screen_char_t* p, int n) {
     theCopy->_allDirtyGenerationBase = _allDirtyGenerationBase;
     theCopy->_allDirtyTimestamp = _allDirtyTimestamp;
     [self copyMiscellaneousStateTo:theCopy];
+    // copyMiscellaneousStateTo: copies the bidi tables only when they changed since the last sync
+    // or the destination has none. That suits copyDirtyFromGrid:, but a fresh copy already has
+    // empty tables from -initializeBidi, so it would keep those and draw every RTL row
+    // unreordered. A copy always needs the source's tables.
+    theCopy->_bidiInfo = [_bidiInfo mutableCopy];
     // Preserve content identity across the copy (copyMiscellaneousStateTo: may
     // have bumped it via the scalar setters). A copy has the same encoded content
     // as the original, so it must report the same generation.

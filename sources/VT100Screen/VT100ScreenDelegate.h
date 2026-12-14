@@ -147,6 +147,9 @@ typedef NS_ENUM(NSUInteger, VT100ScreenWorkingDirectoryLocality) {
                                      atPrompt:(BOOL)atPrompt;
 
 - (void)screenRevealComposerWithPrompt:(NSArray<ScreenCharArray *> * _Nonnull)prompt;
+// Like -screenRevealComposerWithPrompt: but for a prompt the shell redrew while the user was
+// entering a command at it, so the text in the composer is kept.
+- (void)screenRevealComposerForRedrawnPrompt:(NSArray<ScreenCharArray *> * _Nonnull)prompt;
 - (void)screenDidBecomeAutoComposerEligible;
 - (void)screenDismissComposer;
 - (void)screenAppendStringToComposer:(NSString * _Nonnull)string;
@@ -273,7 +276,12 @@ typedef NS_ENUM(NSUInteger, PTYSessionResizePermission) {
 
 // PTYTextView deselect
 - (void)screenRemoveSelection;
-- (void)screenDidClearFromAbsoluteLineToEnd:(long long)absY;
+// Every line from `absY` on was removed, except that the text of the lines from `keptFrom` through
+// `keptThrough` (or none when `keptFrom` is -1) was put back `movedUpBy` lines higher.
+- (void)screenDidClearFromAbsoluteLineToEnd:(long long)absY
+                        keepingAbsLinesFrom:(long long)keptFrom
+                                    through:(long long)keptThrough
+                                  movedUpBy:(long long)movedUpBy;
 // `regionAbsTop` is the absolute line number of the region's top row, computed on the mutation
 // thread because lines may have scrolled into history since the main thread's last sync.
 - (void)screenMoveSelectionUpBy:(int)n
@@ -282,8 +290,9 @@ typedef NS_ENUM(NSUInteger, PTYSessionResizePermission) {
 
 - (void)screenResetTailFind;
 
-// Selection range
-- (iTermSelection * _Nonnull)screenSelection;
+// Selection range. nil for a session without a text view, as after
+// -[PTYSession hardStop].
+- (iTermSelection * _Nullable)screenSelection;
 
 // Returns the size in pixels of a single cell.
 - (NSSize)screenCellSize;
@@ -521,7 +530,11 @@ typedef NS_ENUM(NSUInteger, PTYSessionResizePermission) {
 
 - (void)screenExecutorDidUpdate:(VT100ScreenTokenExecutorUpdate * _Nonnull)update;
 - (VT100ScreenState * _Nonnull)screenSwitchToSharedState;
-- (void)screenRestoreState:(VT100ScreenState * _Nonnull)state;
+// Nullable because -[VT100ScreenMutableState reallyPerformBlockWithJoinedThreads:delegate:topmost:]
+// passes what messaging a nil delegate for -screenSwitchToSharedState returned, nil, when a joined
+// block runs before the screen has a delegate (as in -[PTYSession initSynthetic:]). An implementer
+// only runs with a delegate, and then gets the non-nil state it returned.
+- (void)screenRestoreState:(VT100ScreenState * _Nullable)state;
 - (VT100MutableScreenConfiguration * _Nonnull)screenConfiguration;
 - (void)screenSyncExpect:(VT100ScreenMutableState * _Nonnull)mutableState;
 - (void)screenConvertAbsoluteRange:(VT100GridAbsCoordRange)range
@@ -569,7 +582,7 @@ typedef NS_ENUM(NSUInteger, PTYSessionResizePermission) {
                                    sshArgs:(NSString * _Nonnull)sshArgs
                     injectShellIntegration:(BOOL)injectShellIntegration;
 - (NSInteger)screenEndSSH:(NSString * _Nonnull)uniqueID;
-- (NSString * _Nonnull)screenSSHLocation;
+- (NSString * _Nullable)screenSSHLocation;
 // Returns NO if the connection's framer output must not start recovery because the
 // connection was abandoned.
 - (BOOL)screenBeginFramerRecovery:(int)parentDepth;

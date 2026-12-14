@@ -351,7 +351,10 @@
     // not known.
     NSArray *oldProfiles = [self dynamicProfiles];
     BOOL shouldReload = newProfiles.count > 0;
-    for (Profile *profile in newProfiles) {
+    NSArray<Profile *> *orderedProfiles =
+        [iTermDynamicProfileOrder profilesWithParentsFirst:newProfiles
+                                        defaultProfileGUID:[[ProfileModel sharedInstance] defaultBookmark][KEY_GUID]];
+    for (Profile *profile in orderedProfiles) {
         Profile *existingProfile = [self profileWithGuid:profile[KEY_GUID] inArray:oldProfiles];
         if (existingProfile) {
             [self updateDynamicProfile:profile];
@@ -419,7 +422,7 @@
     // These files are written by hand or by scripts, so don't trust the types of anything in them.
     NSArray *entries = [NSArray castFrom:dict[@"Profiles"]];
     if (!entries) {
-        XLog(@"Property list in %@ has no array of entries: %@", filename, dict[@"Profiles"]);
+        RLog(@"Property list in %@ has no array of entries: %@", filename, dict[@"Profiles"]);
         if (dict[@"Profiles"]) {
             [self reportError:[NSString stringWithFormat:NSLocalizedStringWithDefaultValue(@"DynamicProfiles.ProfilesNotArray", nil, [NSBundle mainBundle], @"In Dynamic Profiles file %@, the value of “Profiles” must be an array.", @"Error shown when the Profiles value of a dynamic profiles file is not an array; %@ is the file name"),
                                filename]
@@ -812,7 +815,7 @@ static id iTermDynamicProfileByRemovingNulls(id object) {
         return nil;
     }
     NSArray<Profile *> *allProfiles = [self profilesInFile:filename fileType:nil];
-    return [allProfiles objectPassingTest:^BOOL(NSDictionary *element, NSUInteger index, BOOL *stop) {
+    return [allProfiles it_objectPassingTest:^BOOL(NSDictionary *element, NSUInteger index, BOOL *stop) {
         return [element[KEY_GUID] isEqual:profile[KEY_GUID]];
     }];
 }
@@ -823,7 +826,11 @@ static id iTermDynamicProfileByRemovingNulls(id object) {
     Profile *profileOnDisk = [self onDiskEntryForProfile:updatedProfile];
     Profile *prototype = [self prototypeForDynamicProfile:updatedProfile];
     NSMutableDictionary *stripped = [profileOnDisk mutableCopy];
-    for (NSString *key in [NSSet setWithArray:[prototype.allKeys arrayByAddingObjectsFromArray:updatedProfile.allKeys]]) {
+    NSMutableSet<NSString *> *keys = [NSMutableSet setWithArray:updatedProfile.allKeys];
+    [keys addObjectsFromArray:prototype.allKeys ?: @[]];
+    // A key that was removed from the profile might be only on disk.
+    [keys addObjectsFromArray:profileOnDisk.allKeys ?: @[]];
+    for (NSString *key in keys) {
         if ([key isEqualToString:KEY_DYNAMIC_PROFILE_FILENAME]) {
             // This is never written to disk
             [stripped removeObjectForKey:key];
@@ -870,7 +877,7 @@ static id iTermDynamicProfileByRemovingNulls(id object) {
     return stripped;
 }
 
-- (void)writeModifiedProfile:(Profile *)profile
+- (BOOL)writeModifiedProfile:(Profile *)profile
                       toFile:(NSString *)filename {
     // This used to assert on rewritability, but markProfileRewritableWithGuid:
     // could pass a nil profile when the on-disk file no longer contains the
@@ -880,16 +887,21 @@ static id iTermDynamicProfileByRemovingNulls(id object) {
     if (![[NSNumber castFrom:profile[KEY_DYNAMIC_PROFILE_REWRITABLE]] boolValue]) {
         RLog(@"Not writing profile %@ to %@ because it is not rewritable",
              profile[KEY_GUID], filename);
-        return;
+        return NO;
     }
     if (!filename) {
-        return;
+        return NO;
     }
     NSData *data = [self dataForModifiedDynamicProfileFileWithProfile:profile inFile:filename];
     if (!data) {
-        return;
+        return NO;
     }
-    [data writeToFile:filename atomically:NO];
+    NSError *error = nil;
+    if (![data writeToFile:filename options:0 error:&error]) {
+        RLog(@"Failed to write profile %@ to %@: %@", profile[KEY_GUID], filename, error);
+        return NO;
+    }
+    return YES;
 }
 
 - (NSData *)dataForModifiedDynamicProfileFileWithProfile:(Profile *)profile
@@ -917,7 +929,7 @@ static id iTermDynamicProfileByRemovingNulls(id object) {
             NSError *error = nil;
             NSData *data = [NSJSONSerialization dataWithJSONObject:dict options:NSJSONWritingPrettyPrinted error:&error];
             if (error) {
-                XLog(@"Failed to create JSON data from dictionary %@ with error %@", dict, error);
+                RLog(@"Failed to create JSON data from dictionary %@ with error %@", dict, error);
             }
             return data;
         }
@@ -927,25 +939,25 @@ static id iTermDynamicProfileByRemovingNulls(id object) {
     }
 }
 
-- (void)markProfileRewritableWithGuid:(NSString *)guid {
+- (BOOL)markProfileRewritableWithGuid:(NSString *)guid {
     Profile *fullProfile = [[ProfileModel sharedInstance] bookmarkWithGuid:guid];
     if (!fullProfile) {
-        return;
+        return NO;
     }
     NSString *filename = fullProfile[KEY_DYNAMIC_PROFILE_FILENAME];
     if (!filename) {
-        return;
+        return NO;
     }
     Profile *profile = [self onDiskEntryForProfile:fullProfile];
     if (!profile) {
         // The on-disk file no longer has an entry for this GUID (it may have
         // been edited or removed externally). Nothing to rewrite.
         RLog(@"No on-disk entry for %@; not marking rewritable", guid);
-        return;
+        return NO;
     }
     MutableProfile *modifiedProfile = [profile mutableCopy];
     modifiedProfile[KEY_DYNAMIC_PROFILE_REWRITABLE] = @YES;
-    [self writeModifiedProfile:modifiedProfile toFile:filename];
+    return [self writeModifiedProfile:modifiedProfile toFile:filename];
 }
 
 #pragma mark - SCEventListenerProtocol

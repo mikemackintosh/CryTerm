@@ -2324,7 +2324,7 @@ extension CockpitWindowController {
         RunLoop.main.add(timer, forMode: .common)
         glanceTimer = timer
         let center = NotificationCenter.default
-        let names: [NSNotification.Name] = [
+        let names: [NSNotification.Name] = StatusPrioritySettings.displayColorsNotificationNames + [
             .PTYSessionCreated,
             .PTYSessionTerminated,
             .iTermSessionWillTerminate,
@@ -3354,8 +3354,8 @@ extension CockpitWindowController: iTermMinimalComposerViewControllerDelegate {
     // No shell here, so never fetch shell completions; this also keeps
     // the composer off the host/scope-dependent path.
     func minimalComposerShouldFetchSuggestions(_ composer: iTermMinimalComposerViewController,
-                                               forHost remoteHost: VT100RemoteHostReading,
-                                               tmuxController: TmuxController) -> Bool {
+                                               forHost remoteHost: VT100RemoteHostReading?,
+                                               tmuxController: TmuxController?) -> Bool {
         return false
     }
 

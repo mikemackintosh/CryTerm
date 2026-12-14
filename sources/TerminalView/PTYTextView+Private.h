@@ -24,8 +24,10 @@
 #import "iTermTextPopoverViewController.h"
 
 @protocol iTermCancelable;
+@class iTermColumnGeometry;
 @class iTermContentNavigationShortcut;
 @class iTermIdempotentOperationJoiner;
+@class iTermWebQuickLookCoordinator;
 @class iTermShellIntegrationWindowController;
 @class iTermURLActionHelper;
 @protocol Porthole;
@@ -62,6 +64,8 @@ NSPopoverDelegate> {
 @property(nonatomic, strong) iTermFindCursorView *findCursorView;
 @property(nonatomic, strong) NSWindow *findCursorWindow;  // For find-cursor animation
 @property(nonatomic, strong) iTermQuickLookController *quickLookController;
+// Web Quick Look: the popover, Quick Look on hover, and the hover cue.
+@property(nonatomic, strong) iTermWebQuickLookCoordinator *webQuickLook;
 @property(strong, readwrite) NSTouchBar *touchBar;
 @property(nonatomic, readonly) BOOL hasUnderline;
 @property(nonatomic, strong) id<iTermCancelable> lastUrlActionCanceler;
@@ -111,6 +115,14 @@ NSPopoverDelegate> {
 // Creates a new drawing helper configured for offscreen rendering (screenshots, etc.).
 // Interactive features (cursor, selection, marks) are disabled.
 - (iTermTextDrawingHelper *)newDrawingHelperForOffscreenRendering;
+
+// Where each column of a line is drawn, as last drawn, or nil when every
+// column is one cell wide. `line` counts scrollback. Hit testing uses this so
+// it agrees with what's on screen when words are laid out at natural width.
+- (iTermColumnGeometry *)columnGeometryForLine:(int)line;
+// Where each column of a line is drawn in an offscreen render, such as a screenshot, which has no
+// sticky command line or marked text. Nil when every column is one cell wide.
+- (iTermColumnGeometry *)offscreenColumnGeometryForLine:(int)line;
 
 // Converts a visual grid coordinate to the logical one the selection model
 // uses. A no-op unless the line is bidi-reordered.

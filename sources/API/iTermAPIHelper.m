@@ -7,7 +7,6 @@
 
 #import "iTermAPIHelper.h"
 
-#import "iTermAPICreateTabFocusDeferral.h"
 #import "iTerm2SharedARC-Swift.h"
 
 #import "CVector.h"
@@ -57,7 +56,6 @@
 #import "iTermStatusBarViewController.h"
 #import "iTermUserDefaults.h"
 #import "iTermVariableReference.h"
-#import "iTermVariableScope+Global.h"
 #import "iTermWarning.h"
 
 NSString *const iTermRemoveAPIServerSubscriptionsNotification = @"iTermRemoveAPIServerSubscriptionsNotification";
@@ -67,6 +65,8 @@ NSString *const iTermAPIDidRegisterStatusBarComponentNotification = @"iTermAPIDi
 NSString *const iTermAPIHelperDidStopNotification = @"iTermAPIHelperDidStopNotification";
 static NSString *const iTermAPIHelperEnablePythonAPIWarningIdentifier = @"NoSyncEnableAPIServer";
 NSString *const iTermAPIHelperErrorDomain = @"com.iterm2.api";
+// it2's AllAppsAllowedFile (it2cli/Sources/it2core/Auth/AgentHookAuth.swift) reads this file
+// itself and must agree with +noAuthStatus: and +noauthMagic. Change them together.
 static NSString *const iTermAPIHelperDisableApplescriptAuthMagic = @"61DF88DC-3423-4823-B725-22570E01C027";
 NSString *const iTermAPIHelperDidDetectChangeOfPythonAuthMethodNotification = @"iTermAPIHelperDidDetectChangeOfPythonAuthMethodNotification";
 
@@ -426,6 +426,7 @@ static BOOL iTermAPIHelperLastApplescriptAuthRequiredSetting;
     const BOOL changed = (result != iTermAPIHelperLastApplescriptAuthRequiredSetting);
     iTermAPIHelperLastApplescriptAuthRequiredSetting = result;
     if (changed) {
+        [[iTermIT2ParentGrants shared] forgetAll];
         [[NSNotificationCenter defaultCenter] postNotificationName:iTermAPIHelperDidDetectChangeOfPythonAuthMethodNotification object:nil];
     }
     return result;
@@ -482,7 +483,7 @@ static BOOL iTermAPIHelperLastApplescriptAuthRequiredSetting;
     warning.notOfferedRemotelyLabels = @[ revealPreference ];
     const iTermWarningSelection selection = [warning runModal];
     if (selection == kiTermWarningSelection1) {
-        [[PreferencePanel sharedInstance] openToPreferenceWithKey:kPreferenceKeyAPIAuthentication];
+        [iTermSettingsRouter revealSettingWithKey:kPreferenceKeyAPIAuthentication];
     }
 
     return YES;
@@ -559,6 +560,7 @@ static BOOL iTermAPIHelperLastApplescriptAuthRequiredSetting;
         }
     }
      iTermAPIHelperLastApplescriptAuthRequiredSetting = requireApplescriptAuth;
+     [[iTermIT2ParentGrants shared] forgetAll];
      // Verify that it changed and issue a warning if not.
      [self requireApplescriptAuth];
 }
@@ -687,6 +689,7 @@ static BOOL iTermAPIHelperLastApplescriptAuthRequiredSetting;
                     return nil;
                 }
             }
+            [iTermIT2ParentGrantRevocation start];
             iTermAPIServer *server = [[iTermAPIServer alloc] init];
             server.delegate = self;
             @synchronized (self) {
@@ -1152,6 +1155,11 @@ static NSString *const iTermAPIFloatingPanesFirstAwarePythonVersion = @"2.26";
 
 - (void)profileDidChange:(NSNotification *)notification {
     NSArray<BookmarkJournalEntry *> *entries = notification.userInfo[@"array"];
+    if (!entries) {
+        // ProfileModel always attaches its journal, but the notification may be posted without
+        // one, and then there are no changed profiles to report.
+        return;
+    }
     NSSet<NSString *> *guids = [NSSet setWithArray:[entries mapWithBlock:^id(BookmarkJournalEntry *entry) {
         return entry.guid;
     }]];
@@ -1529,7 +1537,7 @@ static NSString *const iTermAPIFloatingPanesFirstAwarePythonVersion = @"2.26";
 }
 
 + (ITMRPCRegistrationRequest *)registrationRequestForStatusBarComponentWithUniqueIdentifier:(NSString *)uniqueIdentifier {
-    return [[[self sharedInstance] statusBarComponentProviderRegistrationRequests] objectPassingTest:^BOOL(ITMRPCRegistrationRequest *request, NSUInteger index, BOOL *stop) {
+    return [[[self sharedInstance] statusBarComponentProviderRegistrationRequests] it_objectPassingTest:^BOOL(ITMRPCRegistrationRequest *request, NSUInteger index, BOOL *stop) {
         return [request.statusBarComponentAttributes.uniqueIdentifier isEqualToString:uniqueIdentifier];
     }];
 }
@@ -1611,7 +1619,7 @@ static NSString *const iTermAPIFloatingPanesFirstAwarePythonVersion = @"2.26";
     [entry addOutput:@"❗️ " completion:^{}];
     [entry addOutput:string completion:^{}];
     [entry addOutput:@"\n" completion:^{}];
-    XLog(@"%@", string);
+    RLog(@"%@", string);
 }
 
 #pragma mark - iTermAPIServerDelegate
@@ -1633,18 +1641,23 @@ static NSString *const iTermAPIFloatingPanesFirstAwarePythonVersion = @"2.26";
 
 - (BOOL)apiServerAuthorizeProcesses:(NSArray<NSNumber *> *)pids
                       preauthorized:(BOOL)preauthorized
+            authorizedByParentGrant:(BOOL)authorizedByParentGrant
                       disableAuthUI:(BOOL)disableAuthUI
                        advisoryName:(NSString *)advisoryName
                              reason:(out NSString *__autoreleasing *)reason
                         displayName:(out NSString *__autoreleasing *)displayName {
     *displayName = advisoryName ? [@"≈" stringByAppendingString:advisoryName] : NSLocalizedStringWithDefaultValue(@"APIHelper.UnknownScriptName", nil, [NSBundle mainBundle], @"Unknown", @"Fallback display name for a script that did not provide a name when authorizing API access");
 
+    if (authorizedByParentGrant) {
+        *reason = NSLocalizedStringWithDefaultValue(@"APIHelper.AuthReasonParentGrant", nil, [NSBundle mainBundle], @"it2, run by a program that has already been allowed to request an API cookie", @"API authorization reason logged when it2 connects without a cookie because the program that ran it was already allowed to request one");
+        return YES;
+    }
     if (preauthorized) {
         *reason = NSLocalizedStringWithDefaultValue(@"APIHelper.AuthReasonUserLaunched", nil, [NSBundle mainBundle], @"Script launched by user action", @"API authorization reason logged when a script was preauthorized because the user launched it");
         return YES;
     }
     if (![iTermAPIHelper requireApplescriptAuth]) {
-        *reason = NSLocalizedStringWithDefaultValue(@"APIHelper.AuthReasonAllAppsAllowed", nil, [NSBundle mainBundle], @"All apps are allowed to use the API, per “Settings > General > Magic > Allow all apps to connect”.", @"API authorization reason logged when access is granted because the user enabled the allow-all-apps setting");
+        *reason = [NSString stringWithFormat:NSLocalizedStringWithDefaultValue(@"APIHelper.AuthReasonAllAppsAllowedIn", nil, [NSBundle mainBundle], @"All apps are allowed to use the API because “%@” is set to “Allow all apps to connect”.", @"API authorization reason logged when access is granted because the user enabled the allow-all-apps setting. “Allow all apps to connect” is an item in that setting’s menu and should match its translation. %@ is the path to a setting in Settings, such as “Settings › General › Magic › GPU rendering”, shown verbatim. Use words that take the grammatical case themselves so the path needn’t change form (as in German “unter „%@“” or Russian “в разделе «%@»”)."), [iTermSettingsPath pathWithoutLoadingSettingsToReference:iTermSettingsPathReferenceApiAuthentication]];
         return YES;
     }
     if (disableAuthUI) {
@@ -1728,7 +1741,7 @@ static NSString *const iTermAPIFloatingPanesFirstAwarePythonVersion = @"2.26";
 }
 
 - (PseudoTerminal *)windowControllerWithID:(NSString *)windowID {
-    return [[[iTermController sharedInstance] terminals] objectPassingTest:^BOOL(PseudoTerminal *windowController, NSUInteger index, BOOL *stop) {
+    return [[[iTermController sharedInstance] terminals] it_objectPassingTest:^BOOL(PseudoTerminal *windowController, NSUInteger index, BOOL *stop) {
         return [windowController.terminalGuid isEqualToString:windowID];
     }];
 }
@@ -2012,7 +2025,7 @@ static NSString *const iTermAPIFloatingPanesFirstAwarePythonVersion = @"2.26";
         subscriptions = _profileChangeSubscriptions;
     } else if (request.notificationType == ITMNotificationType_NotifyOnServerOriginatedRpc) {
         if (![self rpcNotificationRequestIsValid:request connectionKey:connectionKey]) {
-            XLog(@"RPC notification request invalid: %@", request);
+            RLog(@"RPC notification request invalid: %@", RLogRedact(request, @"[request]"));
             response.status = ITMNotificationResponse_Status_RequestMalformed;
             return response;
         }
@@ -2178,7 +2191,7 @@ static NSString *const iTermAPIFloatingPanesFirstAwarePythonVersion = @"2.26";
         ITMNotificationRequest *requestToRemove = [request copy];
         requestToRemove.subscribe = YES;
         const NSInteger countBefore = subscriptions.count;
-        [subscriptions removeObjectsPassingTest:^BOOL(iTermAllObjectsSubscription *sub) {
+        [subscriptions it_removeObjectsPassingTest:^BOOL(iTermAllObjectsSubscription *sub) {
             return [NSObject object:sub.request isEqualToObject:requestToRemove];
         }];
         const NSInteger countAfter = subscriptions.count;
@@ -2274,10 +2287,10 @@ static NSString *const iTermAPIFloatingPanesFirstAwarePythonVersion = @"2.26";
                                         BOOL * _Nonnull stop) {
         [dict removeObjectForKey:connectionKey];
     }];
-    [_allSessionsSubscriptions removeObjectsPassingTest:^BOOL(iTermAllObjectsSubscription *sub) {
+    [_allSessionsSubscriptions it_removeObjectsPassingTest:^BOOL(iTermAllObjectsSubscription *sub) {
         return [sub.connectionKey isEqual:connectionKey];
     }];
-    [_allWindowsSubscriptions removeObjectsPassingTest:^BOOL(iTermAllObjectsSubscription *sub) {
+    [_allWindowsSubscriptions it_removeObjectsPassingTest:^BOOL(iTermAllObjectsSubscription *sub) {
         return [sub.connectionKey isEqual:connectionKey];
     }];
     if (rpcsRemoved) {
@@ -2417,7 +2430,7 @@ static NSString *const iTermAPIFloatingPanesFirstAwarePythonVersion = @"2.26";
                                                    options:NSJSONReadingAllowFragments
                                                      error:&error];
         if (!value || error) {
-            XLog(@"JSON parsing error %@ for value in request %@", error, request);
+            RLog(@"JSON parsing error %@ for value in request %@", error, RLogRedact(request, @"[request]"));
             error = error ?: [NSError errorWithDomain:iTermAPIHelperErrorDomain
                                                  code:iTermAPIHelperErrorCodeInvalidJSON
                                              userInfo:nil];
@@ -2582,7 +2595,14 @@ static NSString *const iTermAPIFloatingPanesFirstAwarePythonVersion = @"2.26";
         }
     }
 
+    if (request.hasProfileName && request.hasProfileGuid) {
+        ITMCreateTabResponse *response = [[ITMCreateTabResponse alloc] init];
+        response.status = ITMCreateTabResponse_Status_ConflictingProfileSources;
+        handler(response);
+        return;
+    }
     Profile *profile = [[ProfileModel sharedInstance] defaultBookmark];
+    iTermSameProfileLaunch *sameProfileLaunch = nil;
     if (request.hasProfileName) {
         profile = [[ProfileModel sharedInstance] bookmarkWithName:request.profileName];
         if (!profile) {
@@ -2591,6 +2611,15 @@ static NSString *const iTermAPIFloatingPanesFirstAwarePythonVersion = @"2.26";
             handler(response);
             return;
         }
+    } else if (request.hasProfileGuid) {
+        sameProfileLaunch = [[iTermSameProfileLaunch alloc] initWithGUID:request.profileGuid];
+        if (!sameProfileLaunch) {
+            ITMCreateTabResponse *response = [[ITMCreateTabResponse alloc] init];
+            response.status = ITMCreateTabResponse_Status_InvalidProfileGuid;
+            handler(response);
+            return;
+        }
+        profile = sameProfileLaunch.profile;
     }
 
     // When select_tab is unset or true, preserve the historical behavior of
@@ -2625,6 +2654,9 @@ static NSString *const iTermAPIFloatingPanesFirstAwarePythonVersion = @"2.26";
                          didMakeSession:^(PTYSession *session) {
                              term.automaticallySelectNewTabs = savedSelect;
                              term.automaticallyOrderFrontNewTabs = savedOrderFront;
+                             if (session) {
+                                 [sameProfileLaunch sessionDidLaunch:session];
+                             }
                              didMakeSession(session);
                          }
                              completion:nil];
@@ -2750,7 +2782,14 @@ static NSString *const iTermAPIFloatingPanesFirstAwarePythonVersion = @"2.26";
         }
     }
 
+    if (request.hasProfileName && request.hasProfileGuid) {
+        ITMSplitPaneResponse *response = [[ITMSplitPaneResponse alloc] init];
+        response.status = ITMSplitPaneResponse_Status_ConflictingProfileSources;
+        handler(response);
+        return;
+    }
     Profile *profile = [[ProfileModel sharedInstance] defaultBookmark];
+    iTermSameProfileLaunch *sameProfileLaunch = nil;
     if (request.hasProfileName) {
         profile = [[ProfileModel sharedInstance] bookmarkWithName:request.profileName];
         if (!profile) {
@@ -2759,6 +2798,15 @@ static NSString *const iTermAPIFloatingPanesFirstAwarePythonVersion = @"2.26";
             handler(response);
             return;
         }
+    } else if (request.hasProfileGuid) {
+        sameProfileLaunch = [[iTermSameProfileLaunch alloc] initWithGUID:request.profileGuid];
+        if (!sameProfileLaunch) {
+            ITMSplitPaneResponse *response = [[ITMSplitPaneResponse alloc] init];
+            response.status = ITMSplitPaneResponse_Status_InvalidProfileGuid;
+            handler(response);
+            return;
+        }
+        profile = sameProfileLaunch.profile;
     }
 
     profile = [self profileByCustomizing:profile withProperties:request.customProfilePropertiesArray];
@@ -2782,6 +2830,11 @@ static NSString *const iTermAPIFloatingPanesFirstAwarePythonVersion = @"2.26";
                      targetSession:session
                    completion:^(PTYSession *newSession, BOOL ok) {
             if (newSession && newSession.guid) {  // The test for newSession.guid is just to quiet the analyzer
+                if (!session.isTmuxClient) {
+                    // A tmux pane gets the tmux profile, whatever was asked for, so there is no
+                    // copy to adopt.
+                    [sameProfileLaunch sessionDidLaunch:newSession];
+                }
                 [response.sessionIdArray addObject:newSession.guid];
             } else if (newSession == nil && !session.isTmuxClient) {
                 response.status = ITMSplitPaneResponse_Status_CannotSplit;
@@ -2814,7 +2867,7 @@ static NSString *const iTermAPIFloatingPanesFirstAwarePythonVersion = @"2.26";
                                                options:NSJSONReadingAllowFragments
                                                  error:&error];
     if (!value || error) {
-        XLog(@"JSON parsing error %@ for value in request %@", error, request);
+        RLog(@"JSON parsing error %@ for value in request %@", error, RLogRedact(request, @"[request]"));
         ITMSetPropertyResponse *response = [[ITMSetPropertyResponse alloc] init];
         response.status = ITMSetPropertyResponse_Status_InvalidValue;
         handler(response);
@@ -3175,7 +3228,7 @@ static NSString *const iTermAPIFloatingPanesFirstAwarePythonVersion = @"2.26";
             return;
         }
     } else if (request.identifierOneOfCase == ITMActivateRequest_Identifier_OneOfCase_WindowId) {
-        windowController = [[[iTermController sharedInstance] terminals] objectPassingTest:^BOOL(PseudoTerminal *element, NSUInteger index, BOOL *stop) {
+        windowController = [[[iTermController sharedInstance] terminals] it_objectPassingTest:^BOOL(PseudoTerminal *element, NSUInteger index, BOOL *stop) {
             return [element.terminalGuid isEqual:request.windowId];
         }];
         if (!windowController) {
@@ -3445,9 +3498,9 @@ static NSString *const iTermAPIFloatingPanesFirstAwarePythonVersion = @"2.26";
             handler(response);
             return;
         }
-        [[iTermController sharedInstance] saveWindowArrangementForWindow:term name:name saveItem:nil];
+        [[iTermController sharedInstance] saveWindowArrangementForWindow:term name:name saveItem:nil includingSpaces:YES];
     } else {
-        [[iTermController sharedInstance] saveWindowArrangementForAllWindows:YES name:name saveItem:nil];
+        [[iTermController sharedInstance] saveWindowArrangementForAllWindows:YES name:name saveItem:nil includingSpaces:YES];
     }
     response.status = ITMSavedArrangementResponse_Status_Ok;
     handler(response);
@@ -3782,7 +3835,11 @@ static BOOL iTermCheckSplitTreesIsomorphic(ITMSplitTreeNode *node1, ITMSplitTree
         handler(response);
         return;
     }
-    [tab setSizesFromSplitTreeNode:requested];
+    if (![tab setSizesFromSplitTreeNode:requested]) {
+        response.status = ITMSetTabLayoutResponse_Status_WrongTree;
+        handler(response);
+        return;
+    }
 
     response.status = ITMSetTabLayoutResponse_Status_Ok;
     handler(response);
@@ -3866,7 +3923,7 @@ static BOOL iTermCheckSplitTreesIsomorphic(ITMSplitTreeNode *node1, ITMSplitTree
         return;
     }
 
-    if (!request.windowId.isNumeric) {
+    if (!request.windowId.it_isNumeric) {
         response.status = ITMTmuxResponse_Status_InvalidWindowId;
         handler(response);
         return;

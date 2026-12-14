@@ -14,6 +14,8 @@
 
 @import MetalKit;
 @class iTermBidiDisplayInfo;
+@class iTermColumnGeometry;
+@class iTermNaturalWidthCursorBox;
 @class iTermKittyImageDraw;
 @class iTermKittyImageRun;
 @class iTermTerminalButton;
@@ -63,25 +65,62 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) int normalTextColorsFirstColumn;
 @property (nonatomic, readonly) int normalTextColorsCount;
 @property (nonatomic, readonly) const vector_float4 *normalTextColors;
+// The background colors of the same columns before the driver mixed them toward the cursor's
+// color, in the same order. A column whose background was not recorded is transparent black.
+@property (nonatomic, readonly) const vector_float4 *normalBackgroundColors;
 
 // This is a "frame" cursor, as seen when the view does not have focus.
 @property (nonatomic) BOOL frameOnly;
 @property (nonatomic) BOOL copyMode;
 @property (nonatomic) BOOL password;
 @property (nonatomic) BOOL copyModeCursorSelecting;
+// Whether the character in the copy-mode cursor's cell is double width, which makes the cursor
+// twice as wide.
+@property (nonatomic) BOOL copyModeCursorDoubleWidth;
 @property (nonatomic) VT100GridCoord copyModeCursorCoord;
 @property (nonatomic) vector_float4 backgroundColor;
 // YES when the HDR-cursor hint applies (profile KEY_HDR_CURSOR + display headroom
-// + dark background): the cursor is drawn as a bright HDR white and its character
-// bold. Computed once in the glue so the cursor renderer and the bold path agree.
+// + dark background): the cursor is drawn as a bright HDR white, and its character
+// is bold while that white, at the fade alpha, is brighter than white. Computed once
+// in the glue so the cursor renderer and the bold path agree.
 @property (nonatomic) BOOL useHDRWhite;
 // The profile's requested peak HDR brightness (KEY_HDR_CURSOR_BRIGHTNESS).
 @property (nonatomic) CGFloat hdrBrightness;
 
+// Called while the cursor's row is built, with its natural-width geometry (nil
+// when it has none) and its full-width cells. The cursor then covers what's
+// drawn in its columns rather than its cells, as in the legacy renderer.
+- (void)setColumnGeometry:(nullable iTermColumnGeometry *)columnGeometry
+                     line:(const screen_char_t *)line
+                    width:(int)width;
+// Where the cursor is drawn on a row with a column geometry; nil otherwise.
+@property (nonatomic, readonly, nullable) iTermNaturalWidthCursorBox *columnBox;
+// How far the cursor is drawn from its grid position, in points, and its width
+// in cells. Without a geometry these are 0 and 1 or 2 for a double-width
+// character.
+@property (nonatomic, readonly) CGFloat columnShift;
+@property (nonatomic, readonly) CGFloat widthInCells;
+// How far the cursor's column is from its grid position, in points. A cursor of
+// fixed size (the vertical bar and the password key) goes there instead of in
+// the box, which can reach left of the column.
+@property (nonatomic, readonly) CGFloat columnLeftShift;
+// How far the copy mode cursor is drawn from its grid position, in points. Set
+// while its row is built.
+@property (nonatomic) CGFloat copyModeColumnShift;
+// Pixels per point.
+@property (nonatomic) CGFloat scale;
+// What to add to the cursor's grid position when drawing it, in pixels:
+// pixelOffset plus columnShift.
+@property (nonatomic, readonly) CGPoint drawingPixelOffset;
+// pixelOffset plus columnLeftShift.
+@property (nonatomic, readonly) CGPoint columnPixelOffset;
+// The same for the copy mode cursor, which doesn't slide.
+@property (nonatomic, readonly) CGPoint copyModeDrawingPixelOffset;
+
 // Calls `block` for each column in [0, width) that the box cursor currently
 // overlaps, with the fraction of that column it covers in (0, 1]. Takes
-// columnOffset into account but not fadeAlpha. At rest this is exactly
-// coord.x with coverage 1.
+// columnOffset and the column geometry into account but not fadeAlpha. At rest
+// this is exactly the cursor's columns with coverage 1.
 - (void)enumerateBoxCoverageInRowOfWidth:(int)width
                                    block:(void (^ NS_NOESCAPE)(int x, CGFloat coverage))block;
 
@@ -89,6 +128,10 @@ NS_ASSUME_NONNULL_BEGIN
 // Columns must be recorded left to right and contiguously, as
 // enumerateBoxCoverageInRowOfWidth:block: visits them.
 - (void)recordNormalTextColor:(vector_float4)color forColumn:(int)x;
+
+// Records the background color of column `x`, one of the columns whose normal text color was
+// recorded, before the driver mixes it toward the cursor's color. Other columns are ignored.
+- (void)recordNormalBackgroundColor:(vector_float4)color forColumn:(int)x;
 @end
 
 @interface iTermMetalIMEInfo : NSObject
@@ -96,6 +139,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic) VT100GridCoord cursorCoord;
 @property (nonatomic) VT100GridCoordRange markedRange;
 @property (nonatomic, strong) NSColor *cursorColor;
+// How far the cursor's column is from its grid position on a natural-width row,
+// in points. Set while its row is built.
+@property (nonatomic) CGFloat columnShift;
 
 - (void)setRangeStart:(VT100GridCoord)start;
 - (void)setRangeEnd:(VT100GridCoord)end;
@@ -119,12 +165,12 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) NSColor *markSuccessColor;
 @property (nonatomic, readonly) NSColor *markOtherColor;
 @property (nonatomic, readonly) NSColor *markFailureColor;
-@property (nonatomic, readonly) NSImage *badgeImage;
+@property (nonatomic, readonly, nullable) NSImage *badgeImage;
 @property (nonatomic, readonly) CGRect badgeSourceRect;
 @property (nonatomic, readonly) CGRect badgeDestinationRect;
 @property (nonatomic, nullable, readonly) iTermMetalIMEInfo *imeInfo;
 @property (nonatomic, readonly) BOOL showBroadcastStripes;
-@property (nonatomic, readonly) NSColor *cursorGuideColor;
+@property (nonatomic, readonly, nullable) NSColor *cursorGuideColor;
 @property (nonatomic, readonly) BOOL cursorGuideEnabled;
 @property (nonatomic, readonly) vector_float4 fullScreenFlashColor;
 @property (nonatomic, readonly) BOOL timestampsEnabled;
@@ -177,16 +223,25 @@ NS_ASSUME_NONNULL_BEGIN
       lineStyleMarkRightInset:(out int *)lineStyleMarkRightInset
                           row:(int)row
                         width:(int)width
-                     bidiInfo:(iTermBidiDisplayInfo *)bidiInfo
+                     bidiInfo:(nullable iTermBidiDisplayInfo *)bidiInfo
                drawableGlyphs:(int *)drawableGlyphsPtr
                          date:(out NSDate * _Nonnull * _Nonnull)date
                belongsToBlock:(out BOOL * _Nonnull)belongsToBlock
-   hasUnderlineOrStrikethrough:(out BOOL * _Nonnull)hasUnderlineOrStrikethroughPtr;
+   hasUnderlineOrStrikethrough:(out BOOL * _Nonnull)hasUnderlineOrStrikethroughPtr
+               columnGeometry:(out iTermColumnGeometry * _Nullable * _Nonnull)columnGeometryPtr;
 
 - (iTermCharacterSourceDescriptor *)characterSourceDescriptorForASCIIWithGlyphSize:(CGSize)glyphSize
                                                                        asciiOffset:(CGSize)asciiOffset;
 
 - (nullable iTermMetalCursorInfo *)metalDriverCursorInfo;
+
+// Linear brightness multiplier for this frame's text, 1 for normal text. Above 1
+// only when HDR text applies (profile KEY_HDR_TEXT, focused pane, dark
+// background, display headroom).
+- (float)metalDriverHDRTextGain;
+// The display's potential EDR headroom (>= 1). The text shader scales a color
+// down as a whole so no channel goes past this, which keeps hues intact.
+- (float)metalDriverHDRTextHeadroom;
 
 - (nullable NSDictionary<NSNumber *, iTermCharacterBitmap *> *)metalImagesForGlyphKey:(iTermMetalGlyphKey *)glyphKey
                                                                           asciiOffset:(CGSize)asciiOffset
@@ -195,7 +250,7 @@ NS_ASSUME_NONNULL_BEGIN
                                                                                 emoji:(BOOL *)emoji;
 
 // Returns the background image or nil. If there's a background image, fill in mode.
-- (iTermImageWrapper *)metalBackgroundImageGetMode:(nullable iTermBackgroundImageMode *)mode;
+- (nullable iTermImageWrapper *)metalBackgroundImageGetMode:(nullable iTermBackgroundImageMode *)mode;
 
 // An object that compares as equal if ascii characters produced by metalImagesForGlyph would
 // produce the same bitmap.
@@ -216,7 +271,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (CGRect)relativeFrame;
 - (CGRect)containerRect;
-- (NSArray<iTermKittyImageDraw *> *)kittyImageDraws;
+- (nullable NSArray<iTermKittyImageDraw *> *)kittyImageDraws;
 
 @end
 

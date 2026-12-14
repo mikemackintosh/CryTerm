@@ -475,11 +475,11 @@
     _dismissCanceled = NO;
     if (animated) {
         DLog(@"Begin animated dismissal");
-        [NSView animateWithDuration:0.125
-                         animations:^{
+        [NSView it_animateWithDuration:0.125
+                            animations:^{
             vc.view.animator.alphaValue = 0;
         }
-                         completion:^(BOOL finished) {
+                            completion:^(BOOL finished) {
             DLog(@"Animated dismissal did finish");
             [weakSelf finishDismissingMinimalView:vc];
         }];
@@ -557,10 +557,14 @@
 }
 
 - (void)reset {
+    [self resetKeepingSavedText];
+    _saved = nil;
+}
+
+- (void)resetKeepingSavedText {
     DLog(@"Reset composer from\n%@", [NSThread callStackSymbols]);
     [_minimalViewController setPrefix:nil];
     [_minimalViewController setString:@"" includingPrefix:YES];
-    _saved = nil;
     _prefixUserData = nil;
 }
 

@@ -12,6 +12,7 @@
 #import "NSObject+iTerm.h"
 #import "NSURL+iTerm.h"
 #import "iTermChangeTrackingDictionary.h"
+#import "iTermGeneration.h"
 #import "iTermGraphEncoder.h"
 #import "iTermTuple.h"
 
@@ -59,7 +60,7 @@
 
 - (void)retainCode:(unsigned int)code {
     @synchronized (self) {
-        _generation++;
+        _generation = iTermGenerationNext();
         dispatch_async(dispatch_get_main_queue(), ^{
             [NSApp invalidateRestorableState];
         });
@@ -72,7 +73,7 @@
 
 - (void)releaseCode:(unsigned int)code {
     @synchronized (self) {
-        _generation++;
+        _generation = iTermGenerationNext();
         dispatch_async(dispatch_get_main_queue(), ^{
             [NSApp invalidateRestorableState];
         });
@@ -98,7 +99,7 @@
 - (unsigned int)codeForURL:(NSURL *)url withParams:(NSString *)params {
     @synchronized (self) {
         if (!url.absoluteString || !params) {
-            RLog(@"codeForURL:%@ withParams:%@ returning 0 because of nil value", RLogRedact(url.absoluteString, url.it_redactedDescription), params);
+            RLog(@"codeForURL:%@ withParams:%@ returning 0 because of nil value", RLogRedact(url.absoluteString, url.it_redactedDescription), RLogRedact(params, params ? @"[params]" : @"(null)"));
             return 0;
         }
         iTermTuple<NSString *, NSString *> *key = [iTermTuple tupleWithObject:url.absoluteString andObject:params];
@@ -126,7 +127,7 @@
         dispatch_async(dispatch_get_main_queue(), ^{
             [NSApp invalidateRestorableState];
         });
-        _generation++;
+        _generation = iTermGenerationNext();
         return number.unsignedIntValue;
     }
 }
@@ -203,8 +204,9 @@ static NSString *iTermURLStoreGetParamForKey(NSString *params, NSString *key) {
     [_referenceCounts loadFromRecord:[record childRecordWithKey:@"referenceCounts" identifier:@""]
                             keyClass:[NSNumber class]
                           valueClass:[NSNumber class]];
-    // Preserve generation from the record so unchanged state can skip re-encoding.
-    _generation = record.generation;
+    // Loading merges into the existing contents, which may have changed before the saved state
+    // loaded. See iTermGenerationAdopt.
+    _generation = iTermGenerationAdopt(_generation, record.generation);
 }
 
 - (iTermTuple<NSString *, NSString *> *)migratedKey:(id)unknownKey {
@@ -240,7 +242,7 @@ static NSString *iTermURLStoreGetParamForKey(NSString *params, NSString *key) {
             }
             NSURL *url = [NSURL URLWithString:key.firstObject];
             if (url == nil) {
-                XLog(@"Bogus key not a URL: %@", url);
+                RLog(@"Bogus key not a URL: %@", RLogRedact(url, @"[url]"));
                 return;
             }
             self->_store[key] = obj;
