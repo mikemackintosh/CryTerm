@@ -176,7 +176,7 @@ static const unsigned int iTermKeystrokeSerializationVersion = 1;
                                      hasKeyCode:YES
                                   modifierFlags:event.it_modifierFlags
                                       character:unmodunicode
-                              modifiedCharacter:event.characters.firstCharacter];
+                              modifiedCharacter:event.characters.it_firstCharacter];
 }
 
 + (instancetype)withCharacter:(unichar)character
@@ -500,7 +500,7 @@ static const unsigned int iTermKeystrokeSerializationVersion = 1;
     return nil;
 }
 
-- (BOOL)hasPhysicalKeyMatchInDictionary:(NSDictionary<NSString *, NSDictionary *> *)dict {
+- (BOOL)hasPhysicalKeyMatchInDictionary:(nullable NSDictionary<NSString *, NSDictionary *> *)dict {
     if (!self.hasVirtualKeyCode || _characterIsModified) {
         // Without a keycode, portableSerialized is not the "*-mods-keycode" form, so
         // this cannot be a physical-key match.
@@ -556,7 +556,7 @@ static const unsigned int iTermKeystrokeSerializationVersion = 1;
 
 @implementation iTermTouchbarItem
 
-- (instancetype)initWithIdentifier:(NSString *)identifier {
+- (nullable instancetype)initWithIdentifier:(NSString *)identifier {
     if (![identifier hasPrefix:@"touchbar:"]) {
         return nil;
     }

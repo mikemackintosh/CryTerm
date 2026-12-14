@@ -17,7 +17,7 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
-#define LogToLogFunc(args...) logFunction(__FILE__, __LINE__, __FUNCTION__, args)
+#define LogToLogFunc(args...) logFunction(__FILE__, __LINE__, __FUNCTION__, args)  // Calls the parameter or local named logFunction at each use.
 
 typedef enum iTermMultiServerProtocolError {
     iTermMultiServerProtocolErrorEncodingFailed = -1,
@@ -98,7 +98,7 @@ static int ParseHandshakeResponse(iTermClientServerProtocolMessageParser *parser
     if (iTermClientServerProtocolParseTaggedInt(parser, &out->pid, sizeof(out->pid), iTermMultiServerTagHandshakeResponseProcessID)) {
         return iTermMultiServerProtocolErrorHandshakeResponseMissingProcessID;
     }
-    if (out->numChildren < 0 || out->numChildren > 1024) {
+    if (out->numChildren < 0 || out->numChildren > iTermMultiServerMaxChildren) {
         return iTermMultiServerProtocolErrorHandshakeResponseInvalidNumberOfChildren;
     }
     return 0;

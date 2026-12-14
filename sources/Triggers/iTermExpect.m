@@ -223,7 +223,12 @@
 - (void)cancelExpectation:(iTermExpectation *)expectation {
     _dirty = YES;
     if (expectation != nil) {
-        RLog(@"cancel %@ dry=%d", expectation, _dry);
+        // The regular expression can be built from text the user pasted, so
+        // only its length goes to the retrospective log.
+        RLog(@"cancel %@ dry=%d",
+             RLogRedact(expectation,
+                        [NSString stringWithFormat:@"%p regexLength=%@", expectation, @(expectation.regex.length)]),
+             _dry);
     }
     [expectation cancel];
     [_expectations removeObject:expectation];
@@ -234,7 +239,7 @@
         return;
     }
     const BOOL dry = _dry;
-    [_expectations removeObjectsPassingTest:^BOOL(iTermExpectation *expectation) {
+    [_expectations it_removeObjectsPassingTest:^BOOL(iTermExpectation *expectation) {
         const BOOL didExpire = expectation.userWillExpectCalled && expectation.deadline != nil && expectation.deadline.timeIntervalSinceNow < 0;
         if (didExpire) {
             DLog(@"Remove expired expectation %@ dry=%d", expectation, dry);

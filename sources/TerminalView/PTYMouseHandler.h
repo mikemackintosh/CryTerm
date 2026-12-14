@@ -34,6 +34,11 @@ NS_ASSUME_NONNULL_BEGIN
                     clickPoint:(NSEvent *)event
                  allowOverflow:(BOOL)allowRightMarginOverflow
                     firstMouse:(BOOL)firstMouse;
+// The visual grid coordinate under the mouse, which may be the right edge of the row. Unlike
+// mouseHandler:clickPoint:allowOverflow:firstMouse:, which performs a single click's actions on
+// mouse-up, this has no side effects.
+- (VT100GridCoord)mouseHandler:(PTYMouseHandler *)handler
+    clickPointWithRightMarginOverflowForEvent:(NSEvent *)event;
 - (BOOL)mouseHandler:(PTYMouseHandler *)handler
       coordIsMutable:(VT100GridCoord)coord;
 - (MouseMode)mouseHandlerMouseMode:(PTYMouseHandler *)handler;
@@ -57,9 +62,22 @@ NS_ASSUME_NONNULL_BEGIN
 - (VT100GridCoord)mouseHandlerCoordForPointInView:(NSPoint)point;
 // Converts a visual grid coordinate (where the mouse physically is) to the
 // logical coordinate the selection model uses. A no-op unless the line is
-// bidi-reordered, so left-to-right text is unaffected.
+// bidi-reordered, so left-to-right text is unaffected. The right edge of the row
+// (x == width) converts as the cell beside it on a right-to-left paragraph.
 - (VT100GridCoord)mouseHandler:(PTYMouseHandler *)handler
         logicalCoordForVisualCoord:(VT100GridCoord)visualCoord;
+// Like mouseHandler:logicalCoordForVisualCoord:, but for a boundary between cells, such as the end
+// of a character selection. On a right-to-left run the left edge of a cell is its logical end.
+- (VT100GridCoord)mouseHandler:(PTYMouseHandler *)handler
+  logicalBoundaryForVisualBoundary:(VT100GridCoord)visualBoundary;
+// Converts a visual click that extends the selection, as a boundary or a cell according to the
+// mode the extension will use.
+- (VT100GridCoord)mouseHandler:(PTYMouseHandler *)handler
+logicalCoordForExtendingSelectionAtVisualCoord:(VT100GridCoord)visualCoord;
+// Converts the live-screen coordinate the mouse is over to the one to send in a
+// mouse report. A no-op unless the line is bidi-reordered.
+- (VT100GridCoord)mouseHandler:(PTYMouseHandler *)handler
+    reportableCoordForVisualCoord:(VT100GridCoord)visualCoord;
 
 - (NSPoint)mouseHandlerReportablePointForPointInView:(NSPoint)point;
 - (void)mouseHandlerMoveCursorToCoord:(VT100GridCoord)coord
@@ -149,7 +167,7 @@ dragSemanticHistoryWithEvent:(NSEvent *)event
 - (BOOL)mouseHandlerMouseDownAt:(NSPoint)locationInWindow;
 - (BOOL)mouseHandlerMouseUp:(NSEvent *)event;
 - (void)mouseHandler:(PTYMouseHandler *)sender handleCommandShiftClickAtCoord:(VT100GridCoord)coord;
-- (BOOL)mouseHandlerInUnderlinedRangeForEvent:(NSEvent *)event;
+- (BOOL)mouseHandlerInUnderlinedRangeForEvent:(nullable NSEvent *)event;
 - (void)mouseHandlerCancelSingleClick:(PTYMouseHandler *)sender;
 
 @end
@@ -213,9 +231,16 @@ NS_DESIGNATED_INITIALIZER;
 - (void)performBlockWithThreeTouches:(void (^)(void))block;
 - (BOOL)threeFingerTap:(NSEvent *)ev;
 - (void)keyDown:(NSEvent *)event;
+// Tells the handler about a key press that the text view took as a key
+// equivalent, which AppKit therefore never sends to -keyDown:. Only the
+// inference of an attempt to scroll in the alternate screen with the scroll
+// wheel hears about it; nothing else that -keyDown: updates is changed.
+- (void)keyDownTakenAsKeyEquivalent:(NSEvent *)event;
+// Tells the handler that the terminal entered or left the alternate screen.
+- (void)softAlternateScreenModeDidChangeTo:(BOOL)enabled;
 - (void)selectionScrollWillStart;
 - (void)didDragSemanticHistory;
-- (BOOL)mouseReportingAllowedForEvent:(NSEvent *)event;
+- (BOOL)mouseReportingAllowedForEvent:(nullable NSEvent *)event;
 - (void)didCopyToPasteboardWithControlSequence;
 - (BOOL)wantsScrollWheelMomentumEvents;
 - (BOOL)mouseEventIsReportable:(NSEvent *)event;

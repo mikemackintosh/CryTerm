@@ -12,7 +12,6 @@
 #import "NSDate+iTerm.h"
 #import "NSDictionary+iTerm.h"
 #import "NSEvent+iTerm.h"
-#import "NSResponder+iTerm.h"
 #import "NSStringITerm.h"
 #import "NSView+iTerm.h"
 #import "PasteboardHistory.h"
@@ -58,7 +57,10 @@
 }
 
 - (void)updateBackgroundView {
-    if ([NSStringFromClass(self.window.class) containsString:@"Popover"]) {
+    // The view has no window while it leaves one. NSStringFromClass() is declared nonnull and
+    // returns nil for Nil, which contains nothing.
+    Class windowClass = self.window.class;
+    if (windowClass && [NSStringFromClass(windowClass) containsString:@"Popover"]) {
         NSView *privateView = [[self.window contentView] superview];
         [_backgroundView removeFromSuperview];
         _backgroundView = [self newBackgroundViewWithFrame:privateView.bounds];
@@ -117,6 +119,10 @@
                                              selector:@selector(commandValidityDidChange:)
                                                  name:iTermLocalFileChecker.commandValidityDidChange
                                                object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(advancedSettingsDidChange:)
+                                                 name:iTermAdvancedSettingsDidChange
+                                               object:nil];
 }
 
 - (void)setForceHideAIAccessories:(BOOL)forceHideAIAccessories {
@@ -148,6 +154,14 @@
     const BOOL aiCompletionsOn = [[iTermSecureUserDefaults instance] aiCompletionsEnabled] && [iTermAdvancedSettingsModel generativeAIAllowed];
     _aiCompletionWarning.hidden = _forceHideAIAccessories || !aiCompletionsOn;
     _engageAI.hidden = _forceHideAIAccessories || ![iTermAdvancedSettingsModel generativeAIAllowed];
+}
+
+// Posted synchronously, on whatever thread changed the user default.
+- (void)advancedSettingsDidChange:(NSNotification *)notification {
+    __weak __typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [weakSelf updateAIAccessoryVisibility];
+    });
 }
 
 - (void)secureUserDefaultDidChange:(NSNotification *)notification {

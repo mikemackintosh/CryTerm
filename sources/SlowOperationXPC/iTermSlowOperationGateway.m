@@ -13,6 +13,7 @@
 #import "iTermGitState.h"
 #import "ITAddressBookMgr.h"
 #import "iTermOpenDirectory+MainApp.h"
+#import "iTermUserDefaults.h"
 #import "NSStringITerm.h"
 #import "ProfileModel.h"
 #import "pidinfo.h"
@@ -42,7 +43,7 @@ typedef void (^iTermRecentBranchFetchCallback)(NSArray<NSString *> *);
 @end
 
 @interface iTermSlowOperationGateway()
-@property (nonatomic, readwrite) BOOL ready;
+@property (atomic, readwrite) BOOL ready;
 @end
 
 @implementation iTermSlowOperationGateway {
@@ -138,13 +139,13 @@ typedef void (^iTermRecentBranchFetchCallback)(NSArray<NSString *> *);
                                                  argumentIndex:0
                                                        ofReply:YES];
 
-    // For runShellScript:shell:mode:withReply: (reply block: NSData *output, NSData *error, int status)
+    // For runShellScript:shell:mode:environment:withReply: (reply block: NSData *output, NSData *error, int status)
     [_connectionToService.remoteObjectInterface setClasses:[NSSet setWithArray:@[[NSData class], [NSNumber class]]]
-                                                   forSelector:@selector(runShellScript:shell:mode:withReply:)
+                                                   forSelector:@selector(runShellScript:shell:mode:environment:withReply:)
                                                  argumentIndex:0
                                                        ofReply:YES];
     [_connectionToService.remoteObjectInterface setClasses:[NSSet setWithArray:@[[NSData class], [NSNumber class]]]
-                                                   forSelector:@selector(runShellScript:shell:mode:withReply:)
+                                                   forSelector:@selector(runShellScript:shell:mode:environment:withReply:)
                                                  argumentIndex:1
                                                        ofReply:YES];
 
@@ -200,7 +201,7 @@ typedef void (^iTermRecentBranchFetchCallback)(NSArray<NSString *> *);
 - (void)didInterrupt {
     {
         NSArray<iTermGitStateHandlerBox *> *handlers;
-        @synchronized (_gitStateHandlers) {
+        @synchronized (ITNonnilLock(_gitStateHandlers)) {
             handlers = [_gitStateHandlers copy];
             [_gitStateHandlers removeAllObjects];
         }
@@ -213,7 +214,7 @@ typedef void (^iTermRecentBranchFetchCallback)(NSArray<NSString *> *);
     }
     {
         NSArray<iTermGitRecentBranchesBox *> *handlers;
-        @synchronized (_gitRecentBranchFetchCallbacks) {
+        @synchronized (ITNonnilLock(_gitRecentBranchFetchCallbacks)) {
             handlers = [_gitRecentBranchFetchCallbacks copy];
             [_gitRecentBranchFetchCallbacks removeAllObjects];
         }
@@ -312,6 +313,20 @@ typedef void (^iTermRecentBranchFetchCallback)(NSArray<NSString *> *);
          completion:completion];
 }
 
+// Variables iTerm2 gives its sessions that startup files may test, for a mode
+// that sources them. A test instance run with -suite sets IT2_SUITE, and rc
+// files can key settings on it (a separate CLAUDE_CONFIG_DIR, for example).
+- (NSDictionary<NSString *, NSString *> *)environmentForShellRunMode:(iTermShellRunMode)mode {
+    if (mode == iTermShellRunModeBare) {
+        return @{};
+    }
+    NSString *suiteDirectoryName = [iTermUserDefaults customSuiteDirectoryName];
+    if (!suiteDirectoryName) {
+        return @{};
+    }
+    return @{ @"IT2_SUITE": suiteDirectoryName };
+}
+
 // Runs `script` in `shell` through the service and delivers the command's stdout
 // (trailing newlines trimmed), or nil on failure, exactly once on the main
 // thread. The error handler covers the case NSXPCConnection silently drops the
@@ -339,6 +354,7 @@ typedef void (^iTermRecentBranchFetchCallback)(NSArray<NSString *> *);
     [proxy runShellScript:script
                     shell:shell
                      mode:mode
+              environment:[self environmentForShellRunMode:mode]
                 withReply:^(NSData * _Nullable data,
                             NSData * _Nullable error,
                             int status) {
@@ -439,7 +455,7 @@ typedef void (^iTermRecentBranchFetchCallback)(NSArray<NSString *> *);
                     completion:(void (^)(iTermGitState * _Nullable, BOOL timedOut))completion {
     iTermGitStateHandlerBox *box = [[iTermGitStateHandlerBox alloc] init];
     box.block = completion;
-    @synchronized(_gitStateHandlers) {
+    @synchronized(ITNonnilLock(_gitStateHandlers)) {
         [_gitStateHandlers addObject:box];
     }
     [[_connectionToService remoteObjectProxy] requestGitStateForPath:path
@@ -455,7 +471,7 @@ typedef void (^iTermRecentBranchFetchCallback)(NSArray<NSString *> *);
 - (void)didGetGitState:(iTermGitState *)gitState
               timedOut:(BOOL)timedOut
             completion:(iTermGitStateHandlerBox *)completion {
-    @synchronized (_gitStateHandlers) {
+    @synchronized (ITNonnilLock(_gitStateHandlers)) {
         if (![_gitStateHandlers containsObject:completion]) {
             return;
         }
@@ -471,7 +487,7 @@ typedef void (^iTermRecentBranchFetchCallback)(NSArray<NSString *> *);
                    completion:(void (^)(NSArray<NSString *> *))reply {
     iTermGitRecentBranchesBox *box = [[iTermGitRecentBranchesBox alloc] init];
     box.block = reply;
-    @synchronized(_gitStateHandlers) {
+    @synchronized(ITNonnilLock(_gitRecentBranchFetchCallbacks)) {
         [_gitRecentBranchFetchCallbacks addObject:box];
     }
     [[_connectionToService remoteObjectProxy] fetchRecentBranchesAt:path
@@ -483,7 +499,7 @@ typedef void (^iTermRecentBranchFetchCallback)(NSArray<NSString *> *);
 
 // Runs on some random queue
 - (void)didGetRecentBranches:(NSArray<NSString *> *)branches box:(iTermGitRecentBranchesBox *)box {
-    @synchronized (_gitRecentBranchFetchCallbacks) {
+    @synchronized (ITNonnilLock(_gitRecentBranchFetchCallbacks)) {
         if (![_gitRecentBranchFetchCallbacks containsObject:box]) {
             return;
         }
@@ -555,7 +571,7 @@ typedef void (^iTermRecentBranchFetchCallback)(NSArray<NSString *> *);
                                       NSTaskTerminationReason reason))completion {
     // args can carry passwords and env can carry secret variables (tokens, keys);
     // keep them out of the ring (counts/keys only), while the opt-in debug log is complete.
-    RLog(@"executeShellCommand:%@ args:%@ dir:%@ env:%@", command, RLogRedact(args, @(args.count)), dir, RLogRedact(env, env.allKeys));
+    RLog(@"executeShellCommand:%@ args:%@ dir:%@ env:%@", RLogRedact(command, @"[command]"), RLogRedact(args, @(args.count)), RLogRedact(dir, @"[path]"), RLogRedact(env, env.allKeys));
     id<pidinfoProtocol> proxy = [_connectionToService remoteObjectProxy];
     [proxy executeShellCommand:command
                           args:args
@@ -618,6 +634,18 @@ typedef void (^iTermRecentBranchFetchCallback)(NSArray<NSString *> *);
         RLog(@"fetchUserShell: gave up waiting for XPC reply");
         completion(nil);
     });
+}
+
+#pragma mark - Testing
+
+- (instancetype)initForTestingWithRecentBranchFetchCallbacks:(NSMutableArray *)recentBranchFetchCallbacks {
+    self = [super init];
+    if (self) {
+        _gitStateHandlers = [NSMutableArray array];
+        _gitRecentBranchFetchCallbacks = recentBranchFetchCallbacks;
+        _timeout = 0.5;
+    }
+    return self;
 }
 
 @end

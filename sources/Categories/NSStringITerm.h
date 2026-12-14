@@ -37,7 +37,6 @@
 #import "iTermOrderedDictionary.h"
 #import "iTermTuple.h"
 #import "iTermUnicodeNormalization.h"
-#import "NSString+CommonAdditions.h"
 #import "VT100GridTypes.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -48,6 +47,13 @@ NS_ASSUME_NONNULL_BEGIN
 // This is the standard unicode replacement character for when input couldn't
 // be parsed properly but we need to render something there.
 #define UNICODE_REPLACEMENT_CHAR 0xfffd
+
+// What [object isEqualToString:string] returns, without passing a nil string to
+// -isEqualToString:, whose parameter is declared nonnull. For a nil string that is
+// NO when object is nil or a string: every Foundation string class returns NO for
+// nil, and so does a nil receiver. An object of another class (a malformed value
+// read from a property list) still gets the message with nil, as before.
+FOUNDATION_EXTERN BOOL iTermObjectIsEqualToString(id _Nullable object, NSString * _Nullable string);
 
 // Examine the leading UTF-8 sequence in a char array and check that it
 // is properly encoded. Computes the number of bytes to use for the
@@ -142,8 +148,9 @@ int decode_utf8_char(const unsigned char * restrict datap,
 // Returns a string containing only the digits.
 - (NSString *)stringWithOnlyDigits;
 
-- (NSString *)stringByTrimmingLeadingWhitespace;
-- (NSString *)stringByTrimmingTrailingWhitespace;
+// The it_ prefix is needed: an Apple framework implements the unprefixed selector on this class.
+- (NSString *)it_stringByTrimmingLeadingWhitespace;
+- (NSString *)it_stringByTrimmingTrailingWhitespace;
 
 - (NSString *)stringByTrimmingTrailingCharactersFromCharacterSet:(NSCharacterSet *)charset;
 
@@ -243,6 +250,35 @@ int decode_utf8_char(const unsigned char * restrict datap,
 // Characters in [0, 31] and 127 get replaced with ?
 - (NSString *)stringByReplacingControlCharactersWithCaretLetter;
 
+// The Unicode Cc category: C0 0x00-0x1F, DEL 0x7F, and C1 0x80-0x9F. Unlike
+// +[NSCharacterSet controlCharacterSet] this excludes Cf (ZWJ, bidi marks, etc.).
++ (NSCharacterSet *)it_reportUnsafeControlCharacterSet;
+
+// Replaces every control character (the Unicode Cc category: C0 0x00-0x1F, DEL
+// 0x7F, and C1 0x80-0x9F) with a space. Format characters (Cf) such as ZWJ and
+// bidi marks are left alone. Use this on any attacker-influenced text
+// that is echoed back to the terminal in a report written to the PTY input
+// stream, where a control character (a newline, or a line-accepting key such as
+// ^O) would be interpreted by the shell as typed input and allow command
+// injection. When a report echoes free text a program chose, use
+// -stringByReplacingReportUnsafeCharactersWithSpace, which also removes shell
+// metacharacters.
+- (NSString *)stringByReplacingControlCharactersWithSpace;
+
+// The characters that let a report become more than one shell command, or
+// trigger shell expansion, once the user submits the line the report was
+// written to: ; | & $ ` \ " ' ( ) { } [ ] < > * ? ~ ! #
++ (NSCharacterSet *)it_reportUnsafeShellMetacharacterSet;
+
+// Replaces control characters (as -stringByReplacingControlCharactersWithSpace
+// does) and shell metacharacters with spaces. Use it on free text a program
+// chose that is echoed in a report written to the PTY input stream, such as a
+// title report. Stripping control
+// characters alone leaves the report on the shell's command line, where a
+// metacharacter such as ; splits it into separate commands when the user
+// presses return.
+- (NSString *)stringByReplacingReportUnsafeCharactersWithSpace;
+
 // Returns the set of $$VARIABLES$$ in the string.
 - (NSSet *)doubleDollarVariables;
 
@@ -259,11 +295,12 @@ int decode_utf8_char(const unsigned char * restrict datap,
                                               NSString *complexString,
                                               BOOL *stop))block;
 
-- (NSString *)firstComposedCharacter:(NSString * _Nullable * _Nullable)rest;
+- (nullable NSString *)firstComposedCharacter:(NSString * _Nullable * _Nullable)rest;
 // The range of the first cell-sized unit as segmented by -enumerateComposedCharacters:, which can
 // be shorter than -rangeOfComposedCharacterSequenceAtIndex:0. {0, 0} for an empty string.
 - (NSRange)rangeOfFirstComposedCharacter;
-- (NSString *)lastComposedCharacter;
+// The it_ prefix is needed: an Apple framework implements the unprefixed selector on this class.
+- (NSString *)it_lastComposedCharacter;
 - (NSInteger)numberOfComposedCharacters;
 - (NSString * _Nullable)byTruncatingComposedCharactersInCenter:(NSInteger)count;
 
@@ -286,7 +323,8 @@ int decode_utf8_char(const unsigned char * restrict datap,
 // A fast, non-crypto-quality hash.
 - (NSUInteger)hashWithDJB2;
 
-- (UTF32Char)firstCharacter;
+// The it_ prefix is needed: an Apple framework implements the unprefixed selector on this class.
+- (UTF32Char)it_firstCharacter;
 // Is this a phrase enclosed in quotation marks?
 - (BOOL)isInQuotationMarks;
 
@@ -303,6 +341,26 @@ int decode_utf8_char(const unsigned char * restrict datap,
 // Escape tmux special characters.
 - (NSString *)stringByEscapingForTmux;
 
+// Makes the string safe to put inside single quotes in a tmux command. Newlines become spaces
+// because they end a command even when quoted.
+- (NSString *)stringByEscapingForTmuxSingleQuotes;
+
+// tmux expands formats in many arguments, and the format #(command) runs a command. Quoting does
+// not prevent that. This gives a format that expands to the original string. (Before tmux 3.2,
+// two or more #s followed by [ expand to fewer #s.)
+- (NSString *)stringByEscapingTmuxFormats;
+
+// Returns an interpolated string that evaluates to the receiver, without evaluating any part of it.
+- (NSString *)stringByEscapingForInterpolatedString;
+
+// Puts a zero-width space between each \ and ( so that, as an interpolated string, the result has no
+// expressions.
+- (NSString *)stringByBreakingUpInterpolatedExpressions;
+
+// Like stringByPerformingSubstitutions:, but for when the receiver is an interpolated string. The
+// replacement values are escaped so they are not evaluated.
+- (NSString *)interpolatedStringByPerformingSubstitutions:(nullable NSDictionary<NSString *, NSString *> *)substitutions;
+
 // Returns an array of numbers giving code points for each character in the string. Surrogate pairs
 // get combined. Combining marks do not.
 - (NSArray<NSNumber *> *)codePoints;
@@ -311,7 +369,7 @@ int decode_utf8_char(const unsigned char * restrict datap,
 - (NSString *)surname;
 
 // Contains only digits?
-- (BOOL)isNumeric;
+- (BOOL)it_isNumeric;
 // Accepts strings like .2, 1, 1.2
 - (BOOL)isNonnegativeFractionalNumber;
 

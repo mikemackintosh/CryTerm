@@ -10,11 +10,7 @@
 #import "CPParser+Cache.h"
 #import "DebugLogging.h"
 #import "iTermExpressionParser+Private.h"
-#import "iTermGrammarProcessor.h"
 #import "iTerm2SharedARC-Swift.h"
-#import "iTermSwiftyStringParser.h"
-#import "iTermSwiftyStringRecognizer.h"
-#import "iTermTruncatedQuotedRecognizer.h"
 #import "NSArray+iTerm.h"
 #import "NSDictionary+iTerm.h"
 #import "NSObject+iTerm.h"
@@ -599,12 +595,15 @@
     if (prefix.length == 0) {
         // Zero-prefix suggest. This is a special case to avoid an annoying shift-reduce conflict
         // and because I expect it will need fancier ranking.
-        return [self pathsAndFunctionSuggestionsWithPrefix:@"" legalPaths:[_pathSource(@"") allObjects]];
+        // The suggestion methods give nil when the path source gives no paths;
+        // this method is declared nonnull, so make that an empty array.
+        return [self pathsAndFunctionSuggestionsWithPrefix:@"" legalPaths:[_pathSource(@"") allObjects]] ?: @[];
     }
     _prefix = prefix;
     CPTokenStream *tokenStream = [_tokenizer tokenise:prefix];
     id result = [_parser parse:tokenStream];
-    return [self parsedResult:result forString:prefix];
+    // nil when the parser produces no suggestions for the prefix.
+    return [self parsedResult:result forString:prefix] ?: @[];
 }
 
 - (NSArray<NSString *> *)parsedResult:(id)result forString:(NSString *)prefix {
@@ -660,7 +659,7 @@
     if (![lastArg isEqual:@","]) {
         NSDictionary *argDict = lastArg;
         if (argDict[@"colon"]) {
-            NSString *nextArgumentName = [[self argumentNamesForFunction:function] objectPassingTest:^BOOL(NSString *element, NSUInteger index, BOOL *stop) {
+            NSString *nextArgumentName = [[self argumentNamesForFunction:function] it_objectPassingTest:^BOOL(NSString *element, NSUInteger index, BOOL *stop) {
                 return ![usedParameterNames containsObject:[element stringByAppendingString:@":"]];
             }];
             NSArray *suggestions = [self suggestedExpressions:argDict[@"expression"]
@@ -711,9 +710,23 @@
         //
         // Use iTermExpressionSuggester (not iTermFunctionCallSuggester) because the
         // truncated part could be a simple path, not necessarily a function call.
+        //
+        // The inner suggester returns whole expressions, each beginning with the truncated
+        // expression, but this method returns only the text that follows what was typed, so
+        // the truncated expression is removed from the front of each suggestion.
         iTermExpressionSuggester *inner = [[iTermExpressionSuggester alloc] initWithFunctionSignatures:_functionSignatures
                                                                                             pathSource:_pathSource];
-        return [inner suggestionsForString:expression[@"truncated_interpolation"]];
+        NSString *truncatedExpression = expression[@"truncated_interpolation"];
+        return [[inner suggestionsForString:truncatedExpression] mapWithBlock:^id(NSString *suggestion) {
+            // The inner suggester always begins its suggestions with the text it was given.
+            // A suggestion that does not is dropped rather than cut in the wrong place.
+            // -[NSString hasPrefix:] is false for an empty prefix, and every string begins
+            // with an empty truncated expression, so only a nonempty one is checked.
+            if (truncatedExpression.length > 0 && ![suggestion hasPrefix:truncatedExpression]) {
+                return nil;
+            }
+            return [suggestion substringFromIndex:truncatedExpression.length];
+        }];
     } else {
         NSArray<NSString *> *legalPaths = [_pathSource(expression[@"path"]) allObjects];
         const BOOL insideTruncatedArrayLiteral = [expression[@"inside-truncated-array-literal"] boolValue];

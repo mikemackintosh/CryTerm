@@ -11,14 +11,14 @@
 #import "NSEvent+iTerm.h"
 #import "ThreeFingerTapGestureRecognizer.h"
 #import "iTermAdvancedSettingsModel.h"
-#import "iTermAltScreenMouseScrollInferrer.h"
+#import "iTerm2SharedARC-Swift.h"
 #import "iTermController.h"
 #import "iTermImageInfo.h"
 #import "iTermMouseReportingFrustrationDetector.h"
 #import "iTermPreferences.h"
 #import "iTermSelection.h"
 #import "iTermSelectionScrollHelper.h"
-#import "iTermSwipeTracker.h"
+#import "iTermSwipeState.h"
 #import "iTermUserDefaults.h"
 
 // Minimum distance that the mouse must move before a cmd+drag will be
@@ -36,6 +36,17 @@ static double Square(double n) {
 static double EuclideanDistance(NSPoint p1, NSPoint p2) {
     return sqrt(Square(p1.x - p2.x) + Square(p1.y - p2.y));
 }
+
+typedef NS_ENUM(NSUInteger, iTermScrollWheelDisposition) {
+    // Handle normally (e.g., scroll the view or report the mouse event).
+    iTermScrollWheelDispositionDefault,
+    // Send arrow keys or a custom string to the tty.
+    iTermScrollWheelDispositionSendData,
+    // Don't scroll the view. Used when alternate mouse scroll owns the scroll wheel but this event
+    // shouldn't send anything; passing it on would scroll the view into history. It may still be
+    // used to swipe between tabs.
+    iTermScrollWheelDispositionDiscard
+};
 
 @interface PTYMouseHandler()<iTermAltScreenMouseScrollInferrerDelegate, iTermSwipeTrackerDelegate>
 @end
@@ -67,6 +78,14 @@ static double EuclideanDistance(NSPoint p1, NSPoint p2) {
 
     BOOL _mouseDown;
     BOOL _mouseDragged;
+
+    // A plain click sets the find cursor to the cell clicked, which is where Find Next searches
+    // from. A later shift-click selects from the click instead, as a boundary between cells, which
+    // may be the right edge of the row. That boundary is kept here with the find cursor it goes
+    // with (y absolute), and used only while the find cursor is still there.
+    BOOL _haveShiftClickAnchor;
+    VT100GridAbsCoord _shiftClickAnchorFindCursor;
+    VT100GridAbsCoord _shiftClickAnchorBoundary;
     BOOL _mouseDownOnSelection;
     BOOL _mouseDownOnImage;
     id<iTermImageInfoReading>_imageBeingClickedOn;
@@ -373,7 +392,10 @@ static double EuclideanDistance(NSPoint p1, NSPoint p2) {
     const BOOL isExtension = ([self.selection hasSelection] && shiftPressed);
     if (isExtension && [self.selection hasSelection]) {
         if (!self.selection.live) {
-            [self.selection beginExtendingSelectionAt:VT100GridAbsCoordMake(x, y + overflow)];
+            const VT100GridCoord extensionCoord =
+                [self.mouseDelegate mouseHandler:self logicalCoordForExtendingSelectionAtVisualCoord:visualClickPoint];
+            [self.selection beginExtendingSelectionAt:VT100GridAbsCoordMake(extensionCoord.x,
+                                                                            extensionCoord.y + overflow)];
             *sideEffects |= iTermClickSideEffectsModifySelection;
         }
     } else if (clickCount < 2) {
@@ -651,6 +673,14 @@ static double EuclideanDistance(NSPoint p1, NSPoint p2) {
                                   firstMouse:_mouseDownWasFirstMouse || !_mouseDownWasFirstResponder];
             if (clickCoord.x >= 0 && clickCoord.y >= 0) {
                 [self.mouseDelegate mouseHandlerSetFindOnPageCursorCoord:clickCoord];
+                // The right edge of the row is the start of a right-justified line, so a
+                // shift-click may need it.
+                const long long overflow = [_mouseDelegate mouseHandlerTotalScrollbackOverflow:self];
+                const VT100GridCoord boundary =
+                [self.mouseDelegate mouseHandler:self clickPointWithRightMarginOverflowForEvent:event];
+                _haveShiftClickAnchor = YES;
+                _shiftClickAnchorFindCursor = VT100GridAbsCoordFromCoord(clickCoord, overflow);
+                _shiftClickAnchorBoundary = VT100GridAbsCoordFromCoord(boundary, overflow);
                 result |= iTermClickSideEffectsMoveFindOnPageCursor;
             }
         }
@@ -687,13 +717,24 @@ static double EuclideanDistance(NSPoint p1, NSPoint p2) {
             // cursor is too because the reachable path is "plain click (which cleared
             // the selection and stored a VISUAL click coord as the find cursor), then
             // shift-click". Convert both to logical and commit a LOGICAL range, or the
-            // anchor lands on the mirror-image column on a right-to-left line.
+            // anchor lands on the mirror-image column on a right-to-left line. They are
+            // the ends of a character range, so convert them as boundaries between cells.
+            VT100GridCoord visualStartPoint = findOnPageCursor;
+            if (_haveShiftClickAnchor &&
+                VT100GridAbsCoordEquals(VT100GridAbsCoordFromCoord(findOnPageCursor, overflow),
+                                        _shiftClickAnchorFindCursor)) {
+                BOOL ok = NO;
+                const VT100GridCoord boundary = VT100GridCoordFromAbsCoord(_shiftClickAnchorBoundary, overflow, &ok);
+                if (ok) {
+                    visualStartPoint = boundary;
+                }
+            }
             const VT100GridAbsWindowedRange range =
-            [iTermSelection logicalAbsRangeFromVisualStart:findOnPageCursor
+            [iTermSelection logicalAbsRangeFromVisualStart:visualStartPoint
                                                 visualEnd:visualEndPoint
                                                  overflow:overflow
                                                 converter:^VT100GridCoord(VT100GridCoord visualCoord) {
-                return [self.mouseDelegate mouseHandler:self logicalCoordForVisualCoord:visualCoord];
+                return [self.mouseDelegate mouseHandler:self logicalBoundaryForVisualBoundary:visualCoord];
             }];
             [self.selection setSelectedLogicalRange:range mode:kiTermSelectionModeCharacter];
 
@@ -939,7 +980,12 @@ static double EuclideanDistance(NSPoint p1, NSPoint p2) {
             [self.selection hasSelection]) {
             if (!self.selection.live) {
                 DLog(@"Begin extending");
-                [self.selection beginExtendingSelectionAt:VT100GridAbsCoordMake(x, y + overflow)];
+                // x and y are visual.
+                const VT100GridCoord extensionCoord =
+                    [self.mouseDelegate mouseHandler:self
+                        logicalCoordForExtendingSelectionAtVisualCoord:VT100GridCoordMake(x, y)];
+                [self.selection beginExtendingSelectionAt:VT100GridAbsCoordMake(extensionCoord.x,
+                                                                                extensionCoord.y + overflow)];
             }
         } else {
             iTermSelectionMode mode;
@@ -1139,19 +1185,34 @@ static double EuclideanDistance(NSPoint p1, NSPoint p2) {
         DLog(@"disableScrollReportingUntilMomentumEnds <- NO");
         _disableScrollReportingUntilMomentumEnds = NO;
     }
-    if ([self scrollWheelShouldSendDataForEvent:event at:point]) {
-        DLog(@"disableScrollReportingUntilMomentumEnds=%@", @(_disableScrollReportingUntilMomentumEnds));
-        if (!_disableScrollReportingUntilMomentumEnds) {
-            [self sendDataForScrollEvent:event];
-            return NO;
-        }
-    } else if (event.momentumPhase == NSEventPhaseBegan) {
-        DLog(@"disableScrollReportingUntilMomentumEnds <- YES");
-        _disableScrollReportingUntilMomentumEnds = YES;
+    const iTermScrollWheelDisposition disposition = [self scrollWheelDispositionForEvent:event at:point];
+    switch (disposition) {
+        case iTermScrollWheelDispositionSendData:
+            DLog(@"disableScrollReportingUntilMomentumEnds=%@", @(_disableScrollReportingUntilMomentumEnds));
+            if (!_disableScrollReportingUntilMomentumEnds) {
+                [self sendDataForScrollEvent:event];
+                return NO;
+            }
+            break;
+        case iTermScrollWheelDispositionDiscard:
+            break;
+        case iTermScrollWheelDispositionDefault:
+            if (event.momentumPhase == NSEventPhaseBegan) {
+                DLog(@"disableScrollReportingUntilMomentumEnds <- YES");
+                _disableScrollReportingUntilMomentumEnds = YES;
+            }
+            break;
     }
     if (event.momentumPhase == NSEventPhaseEnded) {
         DLog(@"disableScrollReportingUntilMomentumEnds <- NO");
         _disableScrollReportingUntilMomentumEnds = NO;
+    }
+    if (disposition == iTermScrollWheelDispositionDiscard) {
+        // Swiping between tabs is the reason to restrict alternate mouse scroll to vertical
+        // (issue 11476), so give the swipe tracker a chance. Never pass the event on, though.
+        const BOOL swiped = [self tryToHandleSwipeBetweenTabsForScrollWheelEvent:event];
+        DLog(@"Discarding scroll wheel event. Handled as swipe between tabs=%@", @(swiped));
+        return NO;
     }
     BOOL reportable = NO;
     if ([self handleMouseEvent:event testOnly:NO deltaOut:NULL reportableOut:&reportable]) {
@@ -1258,6 +1319,16 @@ static double EuclideanDistance(NSPoint p1, NSPoint p2) {
 - (void)keyDown:(NSEvent *)event {
     [_mouseReportingFrustrationDetector keyDown:event];
     [_altScreenMouseScrollInferrer keyDown:event];
+}
+
+- (void)keyDownTakenAsKeyEquivalent:(NSEvent *)event {
+    [_altScreenMouseScrollInferrer keyDown:event];
+}
+
+- (void)softAlternateScreenModeDidChangeTo:(BOOL)enabled {
+    if (!enabled) {
+        [_altScreenMouseScrollInferrer reset];
+    }
 }
 
 - (void)selectionScrollWillStart {
@@ -1433,7 +1504,9 @@ static double EuclideanDistance(NSPoint p1, NSPoint p2) {
         *reportableOut = YES;
     }
 
-    VT100GridCoord coord = [self.mouseDelegate mouseHandlerCoordForPointInView:point];
+    const VT100GridCoord coord =
+        [self.mouseDelegate mouseHandler:self
+           reportableCoordForVisualCoord:[self.mouseDelegate mouseHandlerCoordForPointInView:point]];
     const CGSize delta = [self.mouseDelegate mouseHandlerAccumulatedDelta:self forEvent:event];
     DLog(@"delta=%@", NSStringFromSize(delta));
     if (deltaOut) {
@@ -1613,33 +1686,33 @@ static double EuclideanDistance(NSPoint p1, NSPoint p2) {
     }
 }
 
-- (BOOL)scrollWheelShouldSendDataForEvent:(NSEvent *)event at:(NSPoint)point {
+- (iTermScrollWheelDisposition)scrollWheelDispositionForEvent:(NSEvent *)event at:(NSPoint)point {
     if (![self.mouseDelegate mouseHandler:self viewCoordIsReportable:point]) {
         DLog(@"Coord not reportable");
-        return NO;
+        return iTermScrollWheelDispositionDefault;
     }
     if (event.type != NSEventTypeScrollWheel) {
         DLog(@"Not a wheel event");
-        return NO;
+        return iTermScrollWheelDispositionDefault;
     }
     if (![self.mouseDelegate mouseHandlerShowingAlternateScreen:self]) {
         DLog(@"Not in alt screen");
-        return NO;
+        return iTermScrollWheelDispositionDefault;
     }
     if (![self.mouseDelegate mouseHandlerCanWriteToTTY:self]) {
         DLog(@"TTY is not writable");
-        return NO;
+        return iTermScrollWheelDispositionDefault;
     }
     if ([self shouldReportMouseEvent:event at:point] &&
         [self.mouseDelegate mouseHandlerMouseMode:self] != MOUSE_REPORTING_NONE) {
         // Prefer to report the scroll than to send arrow keys in this mouse reporting mode.
         DLog(@"Mouse reporting is on");
-        return NO;
+        return iTermScrollWheelDispositionDefault;
     }
     if (event.it_modifierFlags & NSEventModifierFlagOption) {
         // Hold alt to disable sending arrow keys.
         DLog(@"Alt held");
-        return NO;
+        return iTermScrollWheelDispositionDefault;
     }
     BOOL verticalOnly = NO;
     const BOOL alternateMouseScroll = [self.mouseDelegate mouseHandlerAlternateScrollModeIsEnabled:self
@@ -1647,22 +1720,29 @@ static double EuclideanDistance(NSPoint p1, NSPoint p2) {
     NSString *upString = [iTermAdvancedSettingsModel alternateMouseScrollStringForUp];
     NSString *downString = [iTermAdvancedSettingsModel alternateMouseScrollStringForDown];
 
-    if (event.it_isVerticalScroll && !alternateMouseScroll) {
-        DLog(@"Horizontal scroll without alternateMouseScroll enabled, return NO");
-        return NO;
+    if (!event.it_isVerticalScroll && !alternateMouseScroll) {
+        // Without alternate mouse scroll, only a vertical scroll may send the custom scroll
+        // strings or be shown to the inferrer, which offers to turn on alternate mouse scroll.
+        // This also covers verticalOnly, which reflects the profile setting even when alternate
+        // mouse scroll is off: the view owns the scroll wheel then and needs the whole gesture.
+        DLog(@"Horizontal scroll without alternateMouseScroll enabled, use default handling");
+        return iTermScrollWheelDispositionDefault;
     }
     if (!event.it_isVerticalScroll && verticalOnly) {
-        DLog(@"Horizontal scroll in vertical alternateMouseScroll mode, return NO");
-        return NO;
+        // A trackpad swipe is rarely perfectly vertical, so some events in a vertical gesture
+        // have |dx| >= |dy|. Passing them on would scroll the view into the primary screen's
+        // history (issue 13212).
+        DLog(@"Horizontal scroll in vertical alternateMouseScroll mode, discard");
+        return iTermScrollWheelDispositionDiscard;
     }
 
     if (alternateMouseScroll || upString.length || downString.length) {
         DLog(@"alternateMouseScroll=%@, upstring=%@, downString=%@", @(alternateMouseScroll), upString, downString);
-        return YES;
+        return iTermScrollWheelDispositionSendData;
     } else {
         DLog(@"Feature disabled or empty/nil string");
         [_altScreenMouseScrollInferrer scrollWheel:event];
-        return NO;
+        return iTermScrollWheelDispositionDefault;
     }
 }
 
@@ -1670,7 +1750,11 @@ static double EuclideanDistance(NSPoint p1, NSPoint p2) {
                  sideEffects:(iTermClickSideEffects)sideEffects {
     const NSPoint point =
     [self.mouseDelegate mouseHandler:self viewCoordForEvent:event clipped:NO];
-    const VT100GridCoord coord = [self.mouseDelegate mouseHandlerCoordForPointInView:point];
+    // Use the same cell a mouse report would send so the session's mouse info
+    // agrees with what the program received on a bidi-reordered line.
+    const VT100GridCoord coord =
+        [self.mouseDelegate mouseHandler:self
+           reportableCoordForVisualCoord:[self.mouseDelegate mouseHandlerCoordForPointInView:point]];
     iTermMouseState state;
     switch (event.type) {
         case NSEventTypeLeftMouseUp:

@@ -92,8 +92,9 @@ static const CGFloat kMaxDimension = 10000;
     @try {
         _delays = [coder decodeObjectOfClasses:[NSSet setWithArray:@[[NSMutableArray class], [NSNumber class]]] forKey:@"delays"];
         _size = [coder decodeSizeForKey:@"size"];
-        if (_size.width <= 0 || _size.width >= kMaxDimension ||
-            _size.height <= 0 || _size.height >= kMaxDimension) {
+        // kMaxDimension itself is allowed, as kitty allows a PNG 10000 pixels on a side.
+        if (_size.width <= 0 || _size.width > kMaxDimension ||
+            _size.height <= 0 || _size.height > kMaxDimension) {
             DLog(@"Bogus size %@", NSStringFromSize(_size));
             return nil;
         }
@@ -129,7 +130,7 @@ static const CGFloat kMaxDimension = 10000;
 #ifdef SANDBOXED_WORKER
         NSLog(@"Failed to decode image: %@", exception);
 #else
-        XLog(@"Failed to decode image: %@", exception);
+        RLog(@"Failed to decode image: %@", exception);
 #endif
         return nil;
     }

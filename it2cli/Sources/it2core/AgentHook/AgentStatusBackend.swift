@@ -51,13 +51,16 @@ enum AgentHookHandler {
     ///   - environment: the hook's environment, wherever it ran.
     ///   - report: the hook's stderr, one line at a time. A hook prints nothing on stdout: Codex
     ///     rejects non-JSON stdout from some events, and Claude Code feeds it to the model.
+    ///   - runMode: how the agent that ran the hook was invoked. Asked only at session
+    ///     boundaries, since finding out reads the process table.
     static func handle(payload: Data,
                        agent: AgentKind,
                        environment: [String: String],
                        originSessionID: String? = nil,
                        inProcess: Bool = false,
                        backend: AgentStatusBackend,
-                       report: @escaping (String) -> Void) throws {
+                       report: @escaping (String) -> Void,
+                       runMode: () -> AgentRunMode = { .undetermined }) throws {
         guard let event = readAgentHookEvent(payload) else {
             return
         }
@@ -70,15 +73,42 @@ enum AgentHookHandler {
                                      eventName: event.name,
                                      agent: agent,
                                      backend: backend,
-                                     report: report)
-        guard let update = try runner.decide(json: event.json), !update.isEmpty else {
-            // Nothing to say. This happens on a Codex SubagentStop that leaves work running: the
-            // decrement already stored the new count and the display is deliberately unchanged,
-            // so there is no reason to spend another round trip on a set-status carrying only an
-            // address.
-            return
+                                     report: report,
+                                     toolMayHaveChangedFiles: AgentHookDetail.toolMayHaveChangedFiles(eventName: event.name,
+                                                                                                    json: event.json))
+        // The conversation report below is independent of the status, so it goes even if the
+        // status update fails; that failure is rethrown afterward.
+        var statusError: Error?
+        do {
+            if let update = try runner.decide(json: event.json), !update.isEmpty {
+                try runner.send(update)
+            }
+            // Otherwise there is nothing to say. This happens on a Codex SubagentStop that leaves
+            // work running: the decrement already stored the new count and the display is
+            // deliberately unchanged, so there is no reason to spend another round trip on a
+            // set-status carrying only an address.
+
+            // A tool call that may have changed files rides along on whichever set-status the
+            // event made. Some make none, such as a background sub-agent's tool call while
+            // background already shows, and those say it in a write of its own.
+            try runner.reportTreeChangeIfUnsent()
+        } catch {
+            statusError = error
         }
-        try runner.send(update)
+
+        // Best effort (see noteConversation): its failure must neither fail a hook whose status
+        // update worked nor hide the status update's own failure. Only session boundaries get
+        // here, so this costs one more round trip per conversation, not per tool call. A one-off
+        // run (claude -p, codex exec) says nothing either way: it is not worth resuming or
+        // remembering a browser page for, and it is often started from inside an interactive
+        // agent, whose conversation it must not replace or end.
+        if let change = AgentConversationChange.from(eventName: event.name, json: event.json),
+           runMode() != .headless {
+            try? runner.noteConversation(change)
+        }
+        if let statusError {
+            throw statusError
+        }
     }
 }
 
@@ -104,17 +134,26 @@ final class AgentHookRunner {
     // Set once iTerm2 has refused a write for carrying --agent, which one from before the flag
     // existed does. The rest of this event's writes go without it.
     private var agentFlagRefused = false
+    // The event is a tool call that may have changed files. The first set-status to land carries
+    // --tree-changed so a workgroup showing the session's git state refreshes now instead of
+    // polling for the change. Once is enough: the refresh reads the whole tree.
+    private let toolMayHaveChangedFiles: Bool
+    private var treeChangeReported = false
+    // Like agentFlagRefused, for an iTerm2 from before --tree-changed existed.
+    private var treeChangeFlagRefused = false
 
     init(address: AgentHookAddress,
          eventName: String,
          agent: AgentKind,
          backend: AgentStatusBackend,
-         report: @escaping (String) -> Void) {
+         report: @escaping (String) -> Void,
+         toolMayHaveChangedFiles: Bool = false) {
         self.address = address
         self.eventName = eventName
         self.agent = agent
         self.backend = backend
         self.report = report
+        self.toolMayHaveChangedFiles = toolMayHaveChangedFiles
         self.isSessionBoundary = (eventName == "SessionStart" || eventName == "SessionEnd")
         self.quietArgs = self.isSessionBoundary ? [] : ["--quiet-if-unresolved"]
     }
@@ -206,6 +245,29 @@ final class AgentHookRunner {
         return after
     }
 
+    /// Tell iTerm2 which conversation the session now runs, or that it ended. Quiet and best
+    /// effort: an iTerm2 from before set-agent-conversation existed refuses it, and that costs
+    /// nothing but the restored browser page and the offer to resume, so it is never reported.
+    func noteConversation(_ change: AgentConversationChange) throws {
+        var args = ["session", "set-agent-conversation"] + address.args + ["--quiet-if-unresolved"]
+        let conversationID: String
+        switch change {
+        case let .started(id, directory, transcript):
+            conversationID = id
+            args += shortcutOptionArgs("--agent", agent.rawValue)
+            if let directory {
+                args += shortcutOptionArgs("--directory", directory)
+            }
+            if let transcript {
+                args += shortcutOptionArgs("--transcript", transcript)
+            }
+        case let .ended(id, userQuit):
+            conversationID = id
+            args += ["--ended"] + (userQuit ? ["--quit"] : [])
+        }
+        _ = try backend.run(args + ["--", conversationID])
+    }
+
     /// Ask iTerm2 for the stored count. 0 when unavailable for any reason (no stored value, session
     /// gone, it2 failed): the safe default, since it just restores the pre-background-awareness
     /// behavior.
@@ -258,24 +320,65 @@ final class AgentHookRunner {
         return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Sends --tree-changed in a set-status of its own, if the event is a tool call that may have
+    /// changed files and no write this event made has carried it yet.
+    func reportTreeChangeIfUnsent() throws {
+        guard toolMayHaveChangedFiles, !treeChangeReported, !treeChangeFlagRefused else {
+            return
+        }
+        _ = try runStatusWrite(["set-status"] + address.args + ["--quiet-if-unresolved"],
+                               onlyCarriesTreeChange: true)
+    }
+
     /// Runs a set-status, naming the agent whose hook this is so iTerm2 can tell the write from
     /// anyone else's: it ignores Claude Code's hook in a session where Claude Code reports its own
-    /// status.
+    /// status. The first write of a tool call that may have changed files also carries
+    /// --tree-changed.
     ///
     /// The it2 beside a hook is the newest installed, and the iTerm2 it reaches may be older and
     /// refuse a function call with an argument it does not know, changing nothing. That refusal
-    /// names the call, arguments in order, so the flag's own name right after the function's is
-    /// the mark of it. The write is then made again without the flag.
-    private func runStatusWrite(_ argv: [String]) throws -> AgentHookCommandResult? {
-        if agentFlagRefused {
-            return try backend.run(argv)
+    /// names the call with its arguments in sorted order, but not which argument it did not know.
+    /// So the write is made again without the newest flag still being sent, --tree-changed before
+    /// --agent, until it lands or there is no flag left to drop. A refusal of the call naming
+    /// tree_changed may be for agent instead; dropping tree_changed first costs at most one extra
+    /// round trip, and only on the first tool call of an event against such an old iTerm2.
+    ///
+    /// A write made only to carry --tree-changed (`onlyCarriesTreeChange`) has nothing left to
+    /// say once that flag is refused, so it stops there rather than send an empty set-status,
+    /// which an iTerm2 that old would apply as an empty status update.
+    private func runStatusWrite(_ argv: [String],
+                                onlyCarriesTreeChange: Bool = false) throws -> AgentHookCommandResult? {
+        while true {
+            let sendTreeChange = toolMayHaveChangedFiles && !treeChangeReported && !treeChangeFlagRefused
+            let sendAgent = !agentFlagRefused
+            var flags = [String]()
+            if sendTreeChange {
+                flags.append("--tree-changed")
+            }
+            if sendAgent {
+                flags += shortcutOptionArgs("--agent", agent.rawValue)
+            }
+            let result = try backend.run(argv + flags)
+            if let result, result.status == 0 {
+                if sendTreeChange {
+                    treeChangeReported = true
+                }
+                return result
+            }
+            guard let result, result.stderr.contains("set_session_status(") else {
+                return result
+            }
+            if sendTreeChange, result.stderr.contains("tree_changed") {
+                treeChangeFlagRefused = true
+                if onlyCarriesTreeChange {
+                    return result
+                }
+            } else if sendAgent, result.stderr.contains("set_session_status(agent") {
+                agentFlagRefused = true
+            } else {
+                return result
+            }
         }
-        let result = try backend.run(argv + shortcutOptionArgs("--agent", agent.rawValue))
-        guard let result, result.status != 0, result.stderr.contains("set_session_status(agent") else {
-            return result
-        }
-        agentFlagRefused = true
-        return try backend.run(argv)
     }
 
     /// Run it2 and wait. Returns its trimmed stdout, or nil when it failed. Failures are reported on
@@ -367,14 +470,25 @@ final class It2AgentStatusBackend: AgentStatusBackend {
 final class SharedAPIClientFactory {
     private let base: () throws -> APIClient
     private var shared: APIClient?
+    // Why connecting failed, so the rest of the commands in this event fail at once rather than
+    // each repeating the attempt (and its permission check, which can take seconds under load).
+    private var connectError: Error?
 
     init(base: @escaping () throws -> APIClient) {
         self.base = base
     }
 
     func make() throws -> APIClient {
+        if let connectError {
+            throw connectError
+        }
         if shared == nil {
-            shared = try base()
+            do {
+                shared = try base()
+            } catch {
+                connectError = error
+                throw error
+            }
         }
         let client = APIClient(channel: NonDisconnectingChannel(shared!.channel))
         // Each sub-command gets a FRESH client over the shared channel, so anything that is not
@@ -390,6 +504,7 @@ final class SharedAPIClientFactory {
     func disconnect() {
         shared?.disconnect()
         shared = nil
+        connectError = nil
     }
 }
 

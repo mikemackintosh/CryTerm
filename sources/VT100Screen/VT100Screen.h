@@ -8,7 +8,6 @@
 #import "PTYTextViewDataSource.h"
 #import "PTYTriggerEvaluator.h"
 #import "Trigger.h"
-#import "SCPPath.h"
 #import "ScreenCharArray.h"
 #import "VT100ScreenDelegate.h"
 #import "VT100ScreenProgress.h"
@@ -18,10 +17,12 @@
 #import "iTermRowContentIdentity.h"
 
 @class DVR;
+@class SCPPath;
 @class iTermByteBudget;
 @class iTermNotificationController;
 @class iTermMark;
 @class iTermStringLine;
+@protocol CapturedOutputReading;
 @protocol iTermTemporaryDoubleBufferedGridControllerReading;
 @class LineBuffer;
 @class LineBufferPosition;
@@ -87,6 +88,13 @@ extern const NSInteger VT100ScreenBigFileDownloadThreshold;
 @property(nonatomic, readonly) VT100GridAbsCoord startOfRunningCommandOutput;
 @property(nonatomic, readonly) int lineNumberOfCursor;
 @property(nonatomic, readonly) NSSize viewSize;
+
+// Main thread only. Advances each time a sync brings a change to the line
+// buffer, a grid line, or the terminal state into the main thread's copy.
+// Lets an observer that doesn't get the textview's dirty-rect callbacks (the
+// companion app streaming a hidden session) tell whether anything changed,
+// whichever sync brought it in.
+@property(nonatomic, readonly) NSUInteger syncedContentChangeCount;
 
 // Valid only if its x component is nonnegative.
 // Gives the coordinate where the current command begins.
@@ -224,6 +232,13 @@ extern const NSInteger VT100ScreenBigFileDownloadThreshold;
 - (nullable id<VT100ScreenMarkReading>)lastCommandMark;  // last mark representing a command
 - (nullable id<VT100ScreenMarkReading>)penultimateCommandMark;
 
+// Sets the user-defined state of a captured output belonging to `mark`. Both are main-thread
+// copies. The change goes through the interval tree so the mutation thread's copy matches and the
+// next save sees it.
+- (void)setState:(BOOL)state
+ofCapturedOutput:(id<CapturedOutputReading>)capturedOutput
+          inMark:(id<VT100ScreenMarkReading>)mark;
+
 - (BOOL)encodeContents:(id<iTermEncoderAdapter>)encoder
           linesDropped:(int * _Nullable)linesDroppedOut
              unlimited:(BOOL)unlimited;
@@ -258,6 +273,10 @@ extern const NSInteger VT100ScreenBigFileDownloadThreshold;
 - (BOOL)haveCommandInRange:(VT100GridCoordRange)range;
 - (VT100GridCoordRange)commandRange;
 - (VT100GridCoordRange)extendedCommandRange;
+// Joins threads and drops the last prompt mark's excluded subranges whose cells the shell has
+// since erased or typed over (e.g., a right prompt hidden by a long command). Call before using
+// the excluded subranges of a prompt whose command hasn't ended yet.
+- (void)dropStaleExcludedSubrangesOfLastPromptMark;
 - (void)injectData:(NSData *)data;
 // Main queue. See -[VT100ScreenMutableState tmuxInputBudget].
 - (void)setTmuxInputBudget:(iTermByteBudget * _Nullable)budget;
@@ -276,6 +295,14 @@ typedef NS_ENUM(NSUInteger, VT100ScreenTriggerCheckType) {
                            checkTriggers:(VT100ScreenTriggerCheckType)checkTriggers
                            resetOverflow:(BOOL)resetOverflow
                             mutableState:(VT100ScreenMutableState *)mutableState;
+// As above. `afterConfig`, when not nil, runs once the configuration has been applied to the
+// mutable state and before the state is copied for the main thread.
+- (VT100SyncResult)synchronizeWithConfig:(VT100MutableScreenConfiguration *)sourceConfig
+                                  expect:(nullable iTermExpect *)maybeExpect
+                           checkTriggers:(VT100ScreenTriggerCheckType)checkTriggers
+                           resetOverflow:(BOOL)resetOverflow
+                            mutableState:(VT100ScreenMutableState *)mutableState
+                     afterApplyingConfig:(void (^ _Nullable NS_NOESCAPE)(VT100ScreenMutableState *mutableState))afterConfig;
 - (void)performBlockWithJoinedThreads:(void (^ NS_NOESCAPE)(VT100Terminal * _Nullable terminal,
                                                             VT100ScreenMutableState *mutableState,
                                                             id<VT100ScreenDelegate> _Nullable delegate))block;
@@ -306,6 +333,8 @@ typedef NS_ENUM(NSUInteger, VT100ScreenTriggerCheckType) {
 - (BOOL)threadedHasTokenCapacity;
 // Any thread. Runs `block` asynchronously on `queue` once there may be token capacity again.
 - (void)threadedNotifyWhenTokenCapacityAvailableOnQueue:(dispatch_queue_t)queue block:(void (^)(void))block;
+// Any thread. Logs why the token executor isn't making room, after `seconds` without any.
+- (void)threadedLogTokenStallAfter:(NSTimeInterval)seconds;
 
 - (void)destructivelySetScreenWidth:(int)width
                              height:(int)height
@@ -314,7 +343,7 @@ typedef NS_ENUM(NSUInteger, VT100ScreenTriggerCheckType) {
 
 // These record the state that should be restored when ssh ends.
 - (void)restoreSavedState:(NSDictionary *)savedState;
-- (NSArray<id<VT100ScreenMarkReading>> *)namedMarks;
+- (nullable NSArray<id<VT100ScreenMarkReading>> *)namedMarks;
 - (long long)startAbsLineForBlock:(NSString *)blockID;
 - (VT100GridCoordRange)rangeOfOutputForCommandMark:(id<VT100ScreenMarkReading>)mark;
 - (void)pauseAtNextPrompt:(nullable void (^)(void))paused;

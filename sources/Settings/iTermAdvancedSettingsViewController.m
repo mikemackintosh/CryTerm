@@ -16,6 +16,7 @@
 #import "NSTextField+iTerm.h"
 #import "iTermAdvancedSettingsModel.h"
 #import "iTermUserDefaults.h"
+#import "iTerm2SharedARC-Swift.h"
 #import <objc/runtime.h>
 
 static char iTermAdvancedSettingsTableKey;
@@ -192,6 +193,7 @@ static NSDictionary *gIntrospection;
     IBOutlet NSSearchField *_searchField;
     IBOutlet NSTableView *_tableView;
     IBOutlet NSButton *_excludeDefaults;
+    BOOL _setUp;
 
     NSArray *_filteredAdvancedSettings;
     NSArray<iTermPreferencesSearchDocument *> *_docs;
@@ -234,6 +236,10 @@ static NSDictionary *gIntrospection;
    return sortedAdvancedSettings;
 }
 
++ (NSString *)localizedCategory:(NSString *)englishCategory {
+    return iTermLocalizedAdvancedSettingCategory(englishCategory);
+}
+
 + (NSArray *)groupedSettingsArrayFromSortedArray:(NSArray *)sorted {
     // Insert a category header (a bare NSString row) whenever the category changes. Dedupe on
     // the stable English category from kAdvancedSettingCategory; display the localized name. The
@@ -242,7 +248,9 @@ static NSDictionary *gIntrospection;
     NSMutableArray *result = [NSMutableArray array];
     for (NSDictionary *dict in sorted) {
         NSString *category = dict[kAdvancedSettingCategory];
-        if (![category isEqualToString:previousCategory]) {
+        // previousCategory is nil for the first setting. -isEqualToString: is declared
+        // nonnull and returns NO for nil, so the first setting always starts a category.
+        if (!previousCategory || ![category isEqualToString:previousCategory]) {
             previousCategory = [category copy];
             [result addObject:iTermLocalizedAdvancedSettingCategory(category)];
         }
@@ -274,6 +282,12 @@ static NSDictionary *gIntrospection;
 }
 
 - (void)awakeFromNib {
+    // Its view is in iTermAdvancedSettingsViewController.xib, loaded on first use: the classic
+    // window's PreferencePanel.xib wakes this before that, without outlets.
+    if (_setUp || !_tableView) {
+        return;
+    }
+    _setUp = YES;
     [_tableView setFloatsGroupRows:YES];
     [_tableView setGridColor:[NSColor clearColor]];
     [_tableView setGridStyleMask:NSTableViewGridNone];
@@ -283,6 +297,16 @@ static NSDictionary *gIntrospection;
                                              selector:@selector(advancedSettingsDidChange:)
                                                  name:iTermAdvancedSettingsDidChange
                                                object:nil];
+    // Rows are as tall as their wrapped descriptions, which rewrap when the columns resize (the
+    // new Settings window fits them to its width).
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(columnDidResize:)
+                                                 name:NSTableViewColumnDidResizeNotification
+                                               object:_tableView];
+}
+
+- (void)columnDidResize:(NSNotification *)notification {
+    [_tableView noteHeightOfRowsWithIndexesChanged:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0, _tableView.numberOfRows)]];
 }
 
 - (NSMutableAttributedString *)attributedStringForString:(NSString *)string
@@ -480,7 +504,8 @@ static NSDictionary *gIntrospection;
                 // localized display name, so searching for a category word finds all its settings.
                 NSString *category = dict[kAdvancedSettingCategory];
                 NSString *searchable = [NSString stringWithFormat:@"%@ %@ %@",
-                                        dict[kAdvancedSettingDescription],
+                                        [iTermSettingsPath searchableDescriptionOfAdvancedSetting:dict[kAdvancedSettingIdentifier]
+                                                                                      description:dict[kAdvancedSettingDescription]],
                                         category,
                                         iTermLocalizedAdvancedSettingCategory(category)];
                 if ([self description:searchable matchesQuery:parts]) {
@@ -530,8 +555,17 @@ static NSDictionary *gIntrospection;
 #pragma mark - Actions
 
 - (IBAction)toggleExcludeDefaults:(id)sender {
+    [self reloadForNewFilter];
+}
+
+// Shows what the filter matches from the top. The old scroll position would leave the first
+// match wherever the old list had it, perhaps under a floating section header.
+- (void)reloadForNewFilter {
     _filteredAdvancedSettings = nil;
     [_tableView reloadData];
+    if (_tableView.numberOfRows > 0) {
+        [_tableView scrollRowToVisible:0];
+    }
 }
 
 #pragma mark - NSTableViewDelegate
@@ -576,7 +610,10 @@ static NSDictionary *gIntrospection;
 
 - (NSAttributedString *)attributedStringForSettingAtRow:(NSInteger)row selected:(BOOL)selected {
     NSArray *settings = [self filteredAdvancedSettings];
-    NSString *description = settings[row][kAdvancedSettingDescription];
+    NSDictionary *dict = settings[row];
+    // A description that names a place in Settings gets its path here, when it's shown.
+    NSString *description = [iTermSettingsPath displayedDescriptionOfAdvancedSetting:dict[kAdvancedSettingIdentifier]
+                                                                         description:dict[kAdvancedSettingDescription]];
     NSUInteger newline = [description rangeOfString:@"\n"].location;
     NSString *subtitle = nil;
     if (newline != NSNotFound) {
@@ -716,8 +753,7 @@ static void iTermAdvancedSettingsSaveSecureString(NSDictionary *dict, NSString *
 
 - (void)controlTextDidChange:(NSNotification *)aNotification {
     if ([aNotification object] == _searchField) {
-        _filteredAdvancedSettings = nil;
-        [_tableView reloadData];
+        [self reloadForNewFilter];
     } else {
         NSTextField *textField = aNotification.object;
         NSNumber *associatedObject = [textField it_associatedObjectForKey:&iTermAdvancedSettingsTableKey];
@@ -825,7 +861,7 @@ static void iTermAdvancedSettingsSaveSecureString(NSDictionary *dict, NSString *
         _docs = [[iTermAdvancedSettingsViewController sortedAdvancedSettings] mapWithBlock:^id(NSDictionary *dict) {
             iTermPreferencesSearchDocument *doc = [iTermPreferencesSearchDocument documentWithDisplayName:NSLocalizedStringWithDefaultValue(@"AdvancedSettings.DisplayName", nil, [NSBundle mainBundle], @"Advanced Preferences…", @"Display name of the Advanced Preferences section in settings search")  // dict[kAdvancedSettingDescription]
                                                                                                identifier:@"Advanced Preferences"  // dict[kAdvancedSettingIdentifier]
-                                                                                           keywordPhrases:@[ dict[kAdvancedSettingDescription], dict[kAdvancedSettingCategory], iTermLocalizedAdvancedSettingCategory(dict[kAdvancedSettingCategory]) ]
+                                                                                           keywordPhrases:@[ [iTermSettingsPath searchableDescriptionOfAdvancedSetting:dict[kAdvancedSettingIdentifier] description:dict[kAdvancedSettingDescription]], dict[kAdvancedSettingCategory], iTermLocalizedAdvancedSettingCategory(dict[kAdvancedSettingCategory]) ]
                                                                                              profileTypes:ProfileTypeAll];
             doc.queryIndependentScore = -1;
             doc.ownerIdentifier = self.documentOwnerIdentifier;
@@ -842,6 +878,21 @@ static void iTermAdvancedSettingsSaveSecureString(NSDictionary *dict, NSString *
         }
         return [dict[kAdvancedSettingIdentifier] isEqualToString:identifier];
     }];
+}
+
+- (void)revealAdvancedSettingWithIdentifier:(NSString *)identifier query:(NSString *)query {
+    DLog(@"Reveal %@ for query %@", identifier, query);
+    // The view, and so the search field, may not be loaded yet.
+    [self view];
+    _searchField.stringValue = query;
+    _excludeDefaults.state = NSControlStateValueOff;
+    [self reloadForNewFilter];
+    const NSUInteger index = [self indexOfIdentifier:identifier];
+    if (index == NSNotFound) {
+        return;
+    }
+    [_tableView selectRowIndexes:[NSIndexSet indexSetWithIndex:index] byExtendingSelection:NO];
+    [_tableView it_scrollRowToVisibleBelowFloatingGroupRow:index];
 }
 
 - (NSView *)searchableViewControllerRevealItemForDocument:(iTermPreferencesSearchDocument *)document
@@ -865,7 +916,7 @@ static void iTermAdvancedSettingsSaveSecureString(NSDictionary *dict, NSString *
         }
     }
     [_tableView selectRowIndexes:[NSIndexSet indexSetWithIndex:index] byExtendingSelection:NO];
-    [_tableView scrollRowToVisible:index];
+    [_tableView it_scrollRowToVisibleBelowFloatingGroupRow:index];
     return [_tableView viewAtColumn:0 row:index makeIfNecessary:YES];
 }
 

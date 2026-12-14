@@ -95,7 +95,6 @@ typedef NS_ENUM(NSUInteger, PTYWindowTitleBarFlavor) {
 @property(nonatomic, readonly) BOOL it_resizingForTiling;
 @property (nonatomic) BOOL it_becomingKey;
 @property (nonatomic) NSInteger it_accessibilityResizing;
-@property(nonatomic) BOOL it_restorableStateInvalid;
 @property(nonatomic) BOOL it_preventFrameChange;
 @property(nonatomic, readonly) BOOL it_isMovingScreen;
 - (NSColor *)it_terminalWindowDecorationBackgroundColor;
@@ -144,6 +143,23 @@ typedef NSWindow<iTermWeaklyReferenceable, PTYWindow> iTermTerminalWindow;
 // Called when a window gets resized via accessibility.
 - (void)accessibilitySetSizeAttribute:(id)arg1;
 
+@end
+
+// Private AppKit classes of a window's frame view, which draws the titlebar.
+// They are declared here so that Swift can subclass NSThemeFrame.
+@interface NSFrameView : NSView
+@end
+
+@interface NSTitledFrame : NSFrameView
+// From class-dump
++ (float)_titlebarHeight:(unsigned int)fp8;
+@end
+
+@interface NSThemeFrame : NSTitledFrame
+@end
+
+@interface NSThemeFrame (Private)
+- (CGFloat)_titlebarHeight;
 @end
 
 @interface NSWindow (iTermWindow)

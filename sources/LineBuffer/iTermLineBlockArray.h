@@ -22,15 +22,15 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, readonly) NSArray<LineBlock *> *blocks;
 @property (nonatomic, readonly) NSUInteger count;
-@property (nonatomic, readonly) LineBlock *lastBlock;
-@property (nonatomic, readonly) LineBlock *firstBlock;
+@property (nonatomic, readonly, nullable) LineBlock *lastBlock;
+@property (nonatomic, readonly, nullable) LineBlock *firstBlock;
 @property (nonatomic) BOOL resizing;
 @property (nonatomic, readonly) NSString *dumpForCrashlog;
 @property (nonatomic, weak) id<iTermLineBlockArrayDelegate> delegate;
 
 - (NSString *)dumpWidths:(NSSet<NSNumber *> * _Nullable)widths;
 
-// NOTE: Update -copyWithZone: if you add properties.
+// NOTE: Update -copyWithZone: and -copyFromIndex: if you add properties.
 
 - (LineBlock *)objectAtIndexedSubscript:(NSUInteger)index;
 - (LineBlock *)addBlockOfSize:(int)size
@@ -40,6 +40,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)removeFirstBlock;
 - (void)removeFirstBlocks:(NSInteger)count;
 - (void)removeLastBlock;
+// Like -copy followed by -removeFirstBlocks:startIndex, but without copying the removed blocks.
+- (iTermLineBlockArray *)copyFromIndex:(NSUInteger)startIndex;
 - (void)setAllBlocksMayHaveDoubleWidthCharacters;
 - (NSInteger)indexOfBlockContainingLineNumber:(int)lineNumber width:(int)width remainder:(out nonnull int *)remainderPtr;
 - (nullable LineBlock *)blockContainingLineNumber:(int)lineNumber

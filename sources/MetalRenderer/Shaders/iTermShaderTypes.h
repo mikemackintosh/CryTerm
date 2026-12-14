@@ -32,7 +32,8 @@ typedef enum {
     iTermFragmentInputIndexAlpha = 5,  // float4 pointer. Used by transparent windows on 10.14
     iTermFragmentInputIndexColor = 6,  // float4. Gives color for letterboxes/pillarboxes
     iTermFragmentBufferIndexScale = 7,  // backing scale factor float
-    iTermFragmentInputIndexTextCursor = 8  // Points at iTermTextCursorInfo
+    iTermFragmentInputIndexTextCursor = 8,  // Points at iTermTextCursorInfo
+    iTermFragmentInputIndexTextHDR = 9  // Points at iTermTextHDRInfo
 } iTermFragmentBufferIndex;
 
 // AND with mask to remove strikethrough bit
@@ -94,6 +95,11 @@ typedef struct iTermTextPIU {
     // What kind of underline to draw. The offset is provided in iTermTextureDimensions.
     iTermMetalGlyphAttributesUnderline underlineStyle;
 
+    // 1 if the cell's background is dark enough for HDR text to brighten this
+    // glyph, else 0. See iTermTextHDRInfo. (It fits in padding before
+    // underlineColor, so it doesn't make the struct bigger.)
+    float hdrEligible;
+
     // Color for underline, if one is to be drawn
     vector_float4 underlineColor;
 } iTermTextPIU;
@@ -116,8 +122,9 @@ typedef struct {
     // Offset from vertex
     vector_float2 offset;
 
-    // Number of cells occupied (stretches to the right)
-    unsigned short runLength;
+    // Number of cells occupied (stretches to the right). Fractional when a natural-width row's
+    // columns aren't one cell wide.
+    float runLength;
 
     // Number of rows occupied (stretches down)
     unsigned short numRows;
@@ -164,7 +171,26 @@ typedef struct {
     vector_float4 color;
     // Nonzero when `rect` and `color` are valid.
     int enabled;
+    // The HDR text gain for the pixels inside `rect` (see iTermTextHDRInfo), in place of the
+    // gain text gets elsewhere. 1 or less means no boost, as on a cursor that does not fade.
+    // While a cursor fades with Smooth Blink it grows toward the text's gain, so the character
+    // does not brighten in one step when the cursor stops being drawn (see
+    // iTermHDRTextUnderFadingCursor). The display's headroom still limits it.
+    float hdrGain;
 } iTermTextCursorInfo;
+
+// HDR text. The text fragment shaders multiply a glyph's color, in linear light,
+// by `gain` so it can render brighter than reference white. 1 means no boost.
+// Glyphs whose PIU has hdrEligible == 0 (a light cell background) are not
+// boosted.
+// The framebuffer is fp16 in an extended sRGB-curve color space whenever gain can
+// exceed 1, so the result is re-encoded with the sRGB transfer function.
+typedef struct {
+    float gain;
+    // The display's potential EDR headroom. A boosted color is scaled down as a
+    // whole so its largest channel stays at or below this, keeping its hue.
+    float headroom;
+} iTermTextHDRInfo;
 
 // A box cursor is at most two cells wide, so while sliding it overlaps at most
 // three columns.

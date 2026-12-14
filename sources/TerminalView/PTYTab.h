@@ -13,6 +13,7 @@
 
 @class FakeWindow;
 @class iTermFloatingPaneView;
+@class iTermTabAttentionCandidate;
 @protocol iTermTabScope;
 @class iTermVariables;
 @class iTermVariableScope;
@@ -84,6 +85,19 @@ typedef NS_ENUM(NSInteger, iTermHiddenFloatingPanesActivity) {
 @property(nonatomic, retain) NSImage *icon;
 // Aggregated tab status from all sessions (highest-priority wins)
 @property(nonatomic, readonly) iTermSessionTabStatus *aggregatedTabStatus;
+// How urgently this tab's icon asks for attention. A collapsed tab group shows
+// the icon of its most urgent member.
+@property(nonatomic, readonly) iTermTabAttentionCandidate *attentionCandidate;
+// The sessions in this tab that have a status, which Snooze acts on.
+@property(nonatomic, readonly) NSArray<NSString *> *snoozableSessionIDs;
+// Whether every session in this tab that has a status is snoozed. NO when
+// none has one.
+@property(nonatomic, readonly) BOOL isSnoozed;
+
+// The icon a tab shows after its bell rings.
++ (NSImage *)bellImage;
+// The icon a tab shows after its session ends.
++ (NSImage *)deadImageWithAppearance:(NSAppearance *)appearance;
 @property(nonatomic, readonly) VT100ScreenProgress progress;
 
 // Size we should report to fit the current layout
@@ -223,6 +237,11 @@ typedef NS_ENUM(NSInteger, iTermHiddenFloatingPanesActivity) {
 // The tab arrangement without its tab group parent, so its group restores as a
 // top-level group.
 + (NSDictionary *)arrangementRemovingTabGroupParent:(NSDictionary *)arrangement;
+// The tab arrangement without its tab group (or the group's parent), so it
+// restores as an ungrouped tab.
++ (NSDictionary *)arrangementRemovingTabGroup:(NSDictionary *)arrangement;
+// The tab arrangement restoring as a pinned or unpinned tab.
++ (NSDictionary *)arrangement:(NSDictionary *)arrangement settingPinned:(BOOL)pinned;
 
 // A tab arrangement holding only the pane of the session with this GUID, found in a tab or
 // window arrangement, with its session arrangement passed through `sessionMutator`. Nil if no
@@ -291,9 +310,11 @@ typedef NS_ENUM(NSInteger, iTermHiddenFloatingPanesActivity) {
 - (void)setDvrInSession:(PTYSession*)newSession;
 - (void)showLiveSession:(PTYSession*)liveSession inPlaceOf:(PTYSession*)replaySession;
 
-// An image of the tab’s split panes as laid out, each drawn from its session’s terminal content
-// snapshot. Floating panes are not included. Returns nil if there is nothing to draw.
-- (NSImage *)contentSnapshot;
+// Calls `completion` on the main thread with an image of the tab’s split panes as laid out, each
+// drawn from its session’s preview snapshot, or with nil if there is nothing to draw. Floating
+// panes are not included. The call is made before this method returns unless a pane is a
+// browser, whose picture of its web page arrives later.
+- (void)requestContentSnapshot:(void (^)(NSImage *image))completion;
 
 // Screenshot mode: creates synthetic session for interactive redaction selection
 - (PTYSession *)enterScreenshotModeForSession:(PTYSession *)liveSession;
@@ -539,7 +560,10 @@ typedef NS_ENUM(NSInteger, iTermHiddenFloatingPanesActivity) {
 // The tab's floating panes, back to front, for the API.
 - (NSArray<ITMFloatingPane *> *)floatingPaneMessages;
 
-- (void)setSizesFromSplitTreeNode:(ITMSplitTreeNode *)node;
+// Gives the tab's sessions the grid sizes in the tree, which has the shape of
+// -rootSplitTreeNode. Returns NO, changing nothing, when a tmux tab cannot
+// make a layout from the tree because it names a session not in the tab.
+- (BOOL)setSizesFromSplitTreeNode:(ITMSplitTreeNode *)node;
 - (void)arrangeSplitPanesEvenly;
 
 // Recursively distributes available space evenly across siblings of the

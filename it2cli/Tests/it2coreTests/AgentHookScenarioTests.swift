@@ -22,6 +22,9 @@ final class FakeAgentStatusBackend: AgentStatusBackend {
     var status: String? = nil
     var backgroundTasks = 0
     var turnOpen: Bool? = nil
+    /// The conversation iTerm2 was last told is running in the session, or nil once it was told
+    /// none is.
+    var conversationID: String? = nil
     /// Stands in for a sub-agent finishing while a status write is in flight: the count the
     /// handler read a moment ago is now stale.
     var finishOnStatusWrite = false
@@ -54,6 +57,8 @@ final class FakeAgentStatusBackend: AgentStatusBackend {
     /// Stands in for an iTerm2 from before set-status took --agent: a write carrying it fails the
     /// way an unknown argument does, and changes nothing.
     var refusesAgentFlag = false
+    /// The same for an iTerm2 from before set-status took --tree-changed.
+    var refusesTreeChangedFlag = false
 
     func resetCalls() {
         calls = []
@@ -66,15 +71,34 @@ final class FakeAgentStatusBackend: AgentStatusBackend {
         }
         switch (argv.first, argv.dropFirst().first) {
         case ("set-status", _):
-            if refusesAgentFlag, argv.contains(where: { $0.hasPrefix("--agent=") }) {
+            let hasAgent = argv.contains(where: { $0.hasPrefix("--agent=") })
+            let hasTreeChanged = argv.contains("--tree-changed")
+            if (refusesAgentFlag && hasAgent) || (refusesTreeChangedFlag && hasTreeChanged) {
+                // Like iTerm2, name the call with all of its arguments in sorted order, not the
+                // one it didn't know.
+                let arguments = (hasAgent ? ["agent"] : []) + ["session_id", "status"] +
+                    (hasTreeChanged ? ["tree_changed"] : [])
                 return AgentHookCommandResult(
                     status: 1,
                     stdout: "",
-                    stderr: "Error: Failed to set status: Undeclared identifier iterm2.set_session_status(agent,session_id,status)\n")
+                    stderr: "Error: Failed to set status: Undeclared identifier iterm2.set_session_status(\(arguments.joined(separator: ",")))\n")
             }
             return setStatus(Array(argv.dropFirst()))
         case ("session", "get-background-tasks"):
             return AgentHookCommandResult(status: 0, stdout: "\(backgroundTasks)", stderr: "")
+        case ("session", "set-agent-conversation"):
+            // As iTerm2 keeps the conversation to offer to resume: a start replaces it, and only
+            // the user quitting that same conversation forgets it.
+            guard let separator = argv.firstIndex(of: "--"), separator + 1 < argv.count else {
+                return AgentHookCommandResult(status: 1, stdout: "", stderr: "fake it2: no conversation ID: \(argv)")
+            }
+            let id = argv[separator + 1]
+            if !argv.contains("--ended") {
+                conversationID = id
+            } else if argv.contains("--quit") && conversationID == id {
+                conversationID = nil
+            }
+            return AgentHookCommandResult(status: 0, stdout: "", stderr: "")
         case ("session", "get-status"):
             let answer = statusJSON()
             raceAfterStatusAnswer()
@@ -215,6 +239,31 @@ final class AgentHookScenarioTests: XCTestCase {
         return text.isEmpty ? ["--detail", ""] : ["--detail=" + text]
     }
 
+    private static let claudeConversationID = "7b9d396c-0ffb-4ab9-b36e-074717cc2ca5"
+    private static let codexConversationID = "01a09fa1-d3a9-7543-a9d1-aa7efe7e441d"
+    private static let fixtureDirectory = "/Users/user/github/cc-status"
+
+    /// Where the fixtures say the agent keeps conversation `id`.
+    private static func fixtureTranscript(_ agent: AgentKind, _ id: String) -> String {
+        switch agent {
+        case .claude:
+            return "/Users/user/.claude/projects/-Users-user-github-cc-status/\(id).jsonl"
+        case .codex:
+            return "/Users/user/.codex/sessions/2026/09/14/rollout-2026-09-14T13-16-17-\(id).jsonl"
+        }
+    }
+
+    private static func startConversation(_ agent: AgentKind, _ id: String, directory: String? = fixtureDirectory) -> [String] {
+        return ["session", "set-agent-conversation"] + ADDRESS + QUIET + ["--agent=" + agent.rawValue] +
+            (directory.map { ["--directory=" + $0] } ?? []) + ["--transcript=" + fixtureTranscript(agent, id)] + ["--", id]
+    }
+
+    private static func endConversation(_ id: String, quit: Bool = false) -> [String] {
+        return ["session", "set-agent-conversation"] + ADDRESS + QUIET + ["--ended"] + (quit ? ["--quit"] : []) + ["--", id]
+    }
+    private static let claudeConversation = startConversation(.claude, claudeConversationID)
+    private static let codexConversation = startConversation(.codex, codexConversationID)
+
     private static func getBackgroundTasks() -> [String] {
         return ["session", "get-background-tasks"] + ADDRESS + QUIET
     }
@@ -227,6 +276,9 @@ final class AgentHookScenarioTests: XCTestCase {
     private static let IF_TURN_CLOSED = ["--if-turn-open=false", "--json"]
     // A Codex tool call's write: working only while the turn is open, and the status comes back.
     private static let IF_TURN_OPEN = ["--if-turn-open=true", "--json"]
+    // A tool call that may have changed files says so in the first write it makes, so a
+    // workgroup showing the session's git state refreshes.
+    private static let TREE_CHANGED = ["--tree-changed"]
 
     private static func storeBackgroundTasks(_ value: String) -> [String] {
         return ["set-status"] + ADDRESS + ["--background-tasks=" + value, "--json"] + QUIET
@@ -244,6 +296,7 @@ final class AgentHookScenarioTests: XCTestCase {
         static let promptAfterStatusRead = Flags(rawValue: 8)
         static let stopAfterStatusRead = Flags(rawValue: 16)
         static let refusesAgentFlag = Flags(rawValue: 32)
+        static let refusesTreeChangedFlag = Flags(rawValue: 64)
     }
 
     private enum Step {
@@ -255,6 +308,7 @@ final class AgentHookScenarioTests: XCTestCase {
         case expectStatus(String?)
         case expectBackgroundTasks(Int)
         case expectTurnOpen(Bool?)
+        case expectConversation(String?)
     }
 
     private func payload(_ fixture: String) throws -> Data {
@@ -280,6 +334,8 @@ final class AgentHookScenarioTests: XCTestCase {
                 XCTAssertEqual(backend.status, expected, "\(name): displayed status", file: file, line: line)
             case .expectTurnOpen(let expected):
                 XCTAssertEqual(backend.turnOpen, expected, "\(name): turn flag", file: file, line: line)
+            case .expectConversation(let expected):
+                XCTAssertEqual(backend.conversationID, expected, "\(name): conversation", file: file, line: line)
             case .expectBackgroundTasks(let expected):
                 XCTAssertEqual(backend.backgroundTasks, expected, "\(name): stored count", file: file, line: line)
             case .hook(let fixture, let expected, let flags):
@@ -289,6 +345,7 @@ final class AgentHookScenarioTests: XCTestCase {
                 backend.promptAfterStatusRead = flags.contains(.promptAfterStatusRead)
                 backend.stopAfterStatusRead = flags.contains(.stopAfterStatusRead)
                 backend.refusesAgentFlag = flags.contains(.refusesAgentFlag)
+                backend.refusesTreeChangedFlag = flags.contains(.refusesTreeChangedFlag)
                 backend.killAfter = flags.contains(.killAfterOne) ? 1 : nil
                 let agent: AgentKind = fixture.hasPrefix("codex/") ? .codex : .claude
                 var stderr: [String] = []
@@ -324,11 +381,21 @@ final class AgentHookScenarioTests: XCTestCase {
 
     // MARK: - Codex
 
+    // Captured from Codex CLI 0.156.1: its file edit reaches PostToolUse as apply_patch, in code
+    // mode too, so a workgroup refreshes on it.
+    func testCodexApplyPatchReportsATreeChange() throws {
+        try run("codex: apply_patch reports a tree change", [
+            .hook("codex/UserPromptSubmit", [Self.setStatus(Self.cWORKING, Self.detail(""), Self.TURN_OPEN)]),
+            .hook("codex/PostToolUse-apply_patch",
+                  [Self.setStatus(Self.cWORKING, Self.detail(""), Self.IF_TURN_OPEN, Self.TREE_CHANGED)]),
+        ])
+    }
+
     func testCodexPlainTurn() throws {
         try run("codex: plain turn", [
             .hook("codex/UserPromptSubmit", [Self.setStatus(Self.cWORKING, Self.detail(""), Self.TURN_OPEN)]),
             .hook("codex/PreToolUse-Bash", [Self.setStatus(Self.cWORKING, Self.detail(""), Self.IF_TURN_OPEN)]),
-            .hook("codex/PostToolUse-Bash", [Self.setStatus(Self.cWORKING, Self.detail(""), Self.IF_TURN_OPEN)]),
+            .hook("codex/PostToolUse-Bash", [Self.setStatus(Self.cWORKING, Self.detail(""), Self.IF_TURN_OPEN, Self.TREE_CHANGED)]),
             .hook("codex/Stop-hello", [Self.getBackgroundTasks(),
                                        Self.setStatus(Self.cDONE, Self.detail("HELLO"), Self.TURN_CLOSED)]),
         ])
@@ -485,9 +552,11 @@ final class AgentHookScenarioTests: XCTestCase {
     func testCodexSessionBoundaries() throws {
         try run("codex: session boundaries", [
             .hook("codex/SessionStart", [Self.setStatus(Self.cIDLE, Self.detail(""), ["--background-tasks=0"],
-                                                        Self.TURN_CLOSED, boundary: true)]),
+                                                        Self.TURN_CLOSED, boundary: true),
+                                         Self.codexConversation]),
             .hook("codex/SessionEnd", [Self.setStatus(Self.cIDLE, Self.detail(""), ["--background-tasks=0"],
-                                                      Self.TURN_CLOSED, boundary: true)]),
+                                                      Self.TURN_CLOSED, boundary: true),
+                                       Self.endConversation(Self.codexConversationID, quit: true)]),
         ])
     }
 
@@ -511,7 +580,8 @@ final class AgentHookScenarioTests: XCTestCase {
     func testCodexUtilitySubagentRunsWhileTheSessionIsIdle() throws {
         try run("codex: utility sub-agent runs while the session is idle", [
             .hook("codex/SessionStart", [Self.setStatus(Self.cIDLE, Self.detail(""), ["--background-tasks=0"],
-                                                        Self.TURN_CLOSED, boundary: true)]),
+                                                        Self.TURN_CLOSED, boundary: true),
+                                         Self.codexConversation]),
             .hook("codex/Stop-hello", [Self.getBackgroundTasks(),
                                        Self.setStatus(Self.cDONE, Self.detail("HELLO"), Self.TURN_CLOSED)]),
             // Codex runs utility sub-agents at the prompt; the status must stay done and keep the
@@ -524,7 +594,8 @@ final class AgentHookScenarioTests: XCTestCase {
     func testCodexSubagentStopsAfterTheDisplayWasCleared() throws {
         try run("codex: sub-agent stops after the display was cleared", [
             .hook("codex/SessionStart", [Self.setStatus(Self.cIDLE, Self.detail(""), ["--background-tasks=0"],
-                                                        Self.TURN_CLOSED, boundary: true)]),
+                                                        Self.TURN_CLOSED, boundary: true),
+                                         Self.codexConversation]),
             .forgetStatus,
             // Nothing is displayed, so there is no stale "working" to correct; writing idle would
             // only show the utility agent's message.
@@ -635,7 +706,7 @@ final class AgentHookScenarioTests: XCTestCase {
             // Codex cannot say whose tool call this is. The turn is closed, so working is
             // dropped and background stays, at the cost of the one write it always made.
             .hook("codex/PreToolUse-Bash", [Self.setStatus(Self.cWORKING, Self.detail(""), Self.IF_TURN_OPEN)]),
-            .hook("codex/PostToolUse-Bash", [Self.setStatus(Self.cWORKING, Self.detail(""), Self.IF_TURN_OPEN)]),
+            .hook("codex/PostToolUse-Bash", [Self.setStatus(Self.cWORKING, Self.detail(""), Self.IF_TURN_OPEN, Self.TREE_CHANGED)]),
             .expectStatus("background"),
         ])
     }
@@ -650,7 +721,7 @@ final class AgentHookScenarioTests: XCTestCase {
             .hook("codex/PermissionRequest-apply_patch",
                   [Self.setStatus(Self.cWAITING, Self.detail("Allow Edit: Sources/cc-status/main.swift, tests/run.py?"))]),
             // Granted: the tool ran. Working is dropped, and the answer says to put background back.
-            .hook("codex/PostToolUse-Bash", [Self.setStatus(Self.cWORKING, Self.detail(""), Self.IF_TURN_OPEN),
+            .hook("codex/PostToolUse-Bash", [Self.setStatus(Self.cWORKING, Self.detail(""), Self.IF_TURN_OPEN, Self.TREE_CHANGED),
                                              Self.setStatus(Self.cBACKGROUND, Self.detail("1 background task running"),
                                                             ["--if-turn-open=false", "--json"])]),
             .expectStatus("background"),
@@ -690,7 +761,7 @@ final class AgentHookScenarioTests: XCTestCase {
         try run("claude: plain turn makes no extra it2 calls", [
             .hook("claude/UserPromptSubmit", [Self.setStatus(Self.WORKING, Self.detail(""), Self.TURN_OPEN, Self.EXPIRES)]),
             .hook("claude/PreToolUse-Bash", [Self.setStatus(Self.WORKING, Self.detail(""), Self.TURN_OPEN, Self.EXPIRES)]),
-            .hook("claude/PostToolUse-Bash", [Self.setStatus(Self.WORKING, Self.detail(""), Self.TURN_OPEN, Self.EXPIRES)]),
+            .hook("claude/PostToolUse-Bash", [Self.setStatus(Self.WORKING, Self.detail(""), Self.TURN_OPEN, Self.EXPIRES, Self.TREE_CHANGED)]),
             .hook("claude/Stop-nobg", [Self.setStatus(Self.DONE, Self.detail("HELLO"), ["--background-tasks=0"], Self.TURN_CLOSED)]),
         ])
     }
@@ -744,9 +815,10 @@ final class AgentHookScenarioTests: XCTestCase {
             .hook("claude/UserPromptSubmit", [Self.setStatus(Self.WORKING, Self.detail(""), Self.TURN_OPEN, Self.EXPIRES)]),
             .hook("claude/Stop-bg1", [Self.setStatus(Self.BACKGROUND, Self.detail("1 background task running"),
                                                      ["--background-tasks=1"], Self.TURN_CLOSED)]),
-            // Sub-agents run the session's hooks. Background already shows, so the read is all.
+            // Sub-agents run the session's hooks. Background already shows, so the read is all,
+            // except that a finished Bash may have changed files, which takes a write of its own.
             .hook("claude/PreToolUse-subagent", [Self.getStatus()]),
-            .hook("claude/PostToolUse-subagent", [Self.getStatus()]),
+            .hook("claude/PostToolUse-subagent", [Self.getStatus(), Self.setStatus(Self.TREE_CHANGED)]),
             .expectStatus("background"),
         ])
     }
@@ -760,7 +832,7 @@ final class AgentHookScenarioTests: XCTestCase {
             // Granted: the tool ran, and the session goes back to background, not to working.
             .hook("claude/PostToolUse-subagent", [Self.getStatus(),
                                                   Self.setStatus(Self.BACKGROUND, Self.detail("1 background task running"),
-                                                                 ["--if-turn-open=false", "--json"])]),
+                                                                 ["--if-turn-open=false", "--json"], Self.TREE_CHANGED)]),
             .expectStatus("background"),
         ])
     }
@@ -853,6 +925,9 @@ final class AgentHookScenarioTests: XCTestCase {
     // runs two Bash commands and hands back; Claude Code starts a turn of its own to reply.
     func testClaudeRecordedBackgroundAgentRun() throws {
         let subagentToolEvent = [Self.getStatus()]
+        // A finished Bash may have changed files. Background already shows, so nothing else
+        // writes, and the report takes a write of its own.
+        let subagentBashFinished = [Self.getStatus(), Self.setStatus(Self.TREE_CHANGED)]
         try run("claude: recorded background agent run", [
             .hook("claude/bgrun-01-UserPromptSubmit", [Self.setStatus(Self.WORKING, Self.detail(""), Self.TURN_OPEN, Self.EXPIRES)]),
             .hook("claude/bgrun-02-PreToolUse-Agent", [Self.setStatus(Self.WORKING, Self.detail(""), Self.TURN_OPEN, Self.EXPIRES)]),
@@ -863,9 +938,9 @@ final class AgentHookScenarioTests: XCTestCase {
             .expectStatus("background"),
             // The agent's own tool calls, which carry its agent_id.
             .hook("claude/bgrun-06-PreToolUse-Bash", subagentToolEvent),
-            .hook("claude/bgrun-07-PostToolUse-Bash", subagentToolEvent),
+            .hook("claude/bgrun-07-PostToolUse-Bash", subagentBashFinished),
             .hook("claude/bgrun-08-PreToolUse-Bash", subagentToolEvent),
-            .hook("claude/bgrun-09-PostToolUse-Bash", subagentToolEvent),
+            .hook("claude/bgrun-09-PostToolUse-Bash", subagentBashFinished),
             .hook("claude/bgrun-10-PreToolUse-SubagentHandback", subagentToolEvent),
             .hook("claude/bgrun-11-PostToolUse-SubagentHandback", subagentToolEvent),
             .expectStatus("background"),
@@ -933,7 +1008,7 @@ final class AgentHookScenarioTests: XCTestCase {
             // counted, but an agent is plainly at work, and the prompt is no longer up.
             .hook("claude/PostToolUse-subagent", [Self.getStatus(),
                                                   Self.setStatus(Self.BACKGROUND, Self.detail(""),
-                                                                 ["--if-turn-open=false", "--json"])]),
+                                                                 ["--if-turn-open=false", "--json"], Self.TREE_CHANGED)]),
             .expectStatus("background"),
         ])
     }
@@ -954,6 +1029,67 @@ final class AgentHookScenarioTests: XCTestCase {
         ])
     }
 
+    // An iTerm2 that knows --agent but not --tree-changed refuses the whole call. The hook says
+    // it again without --tree-changed and keeps --agent.
+    func testAnOlderITerm2RefusesTheTreeChangedFlag() throws {
+        let working = Self.setStatus(Self.WORKING, Self.detail(""), Self.TURN_OPEN, Self.EXPIRES)
+        try run("claude: an older iTerm2 refuses the tree-changed flag", [
+            .hook("claude/PostToolUse-Bash", [working + Self.TREE_CHANGED, working], [.refusesTreeChangedFlag]),
+            .expectStatus("working"),
+        ])
+    }
+
+    // A background sub-agent's Bash while background already shows writes only to say the tree
+    // changed. An iTerm2 that refuses the flag gets nothing more: a retry would carry no status.
+    func testAnOlderITerm2RefusesATreeChangeOnlyWrite() throws {
+        try run("claude: an older iTerm2 refuses a tree-change-only write", [
+            .hook("claude/Stop-bg1", [Self.setStatus(Self.BACKGROUND, Self.detail("1 background task running"),
+                                                     ["--background-tasks=1"], Self.TURN_CLOSED)]),
+            .hook("claude/PostToolUse-subagent", [Self.getStatus(), Self.setStatus(Self.TREE_CHANGED)],
+                  [.refusesTreeChangedFlag]),
+            .expectStatus("background"),
+        ])
+    }
+
+    // The same against an iTerm2 from before either flag: still one write, not three.
+    func testAnOldestITerm2RefusesATreeChangeOnlyWrite() throws {
+        try run("claude: an iTerm2 from before both flags refuses a tree-change-only write", [
+            .hook("claude/Stop-bg1", [Self.setStatus(Self.BACKGROUND, Self.detail("1 background task running"),
+                                                     ["--background-tasks=1"], Self.TURN_CLOSED)]),
+            .hook("claude/PostToolUse-subagent",
+                  [Self.getStatus(), Self.setStatus(Self.TREE_CHANGED) + ["--agent=claude"]],
+                  [.refusesAgentFlag, .refusesTreeChangedFlag]),
+            .expectStatus("background"),
+        ])
+    }
+
+    // An iTerm2 from before either flag refuses both. The hook drops --tree-changed first, then
+    // --agent, and the write lands.
+    func testAnOlderITerm2RefusesBothFlags() throws {
+        let working = Self.setStatus(Self.WORKING, Self.detail(""), Self.TURN_OPEN, Self.EXPIRES)
+        try run("claude: an older iTerm2 refuses both flags", [
+            .hook("claude/PostToolUse-Bash",
+                  [working + Self.TREE_CHANGED + ["--agent=claude"], working + ["--agent=claude"], working],
+                  [.refusesAgentFlag, .refusesTreeChangedFlag]),
+            .expectStatus("working"),
+        ])
+    }
+
+    func testOnlyFinishedToolCallsThatMayWriteFilesReportATreeChange() {
+        func reports(_ eventName: String, _ toolName: String) -> Bool {
+            return AgentHookDetail.toolMayHaveChangedFiles(eventName: eventName, json: ["tool_name": toolName])
+        }
+        for tool in ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "apply_patch", "mcp__fs__write_file"] {
+            XCTAssertTrue(reports("PostToolUse", tool), tool)
+            // Before the tool runs, nothing has changed yet.
+            XCTAssertFalse(reports("PreToolUse", tool), tool)
+        }
+        for tool in ["Read", "Grep", "Glob", "TodoWrite", "Task", "Agent", "WebFetch", "update_plan"] {
+            XCTAssertFalse(reports("PostToolUse", tool), tool)
+        }
+        XCTAssertFalse(AgentHookDetail.toolMayHaveChangedFiles(eventName: "PostToolUse", json: [:]))
+    }
+
     func testClaudePayloadsWithoutBackgroundTasks() throws {
         try run("claude: payloads without background_tasks (before 2.1.198)", [
             .hook("claude/Stop-legacy", [Self.setStatus(Self.DONE, Self.detail("HELLO"), Self.TURN_CLOSED)]),
@@ -965,8 +1101,89 @@ final class AgentHookScenarioTests: XCTestCase {
         try run("claude: permission and session boundary", [
             .hook("claude/PermissionRequest-Bash", [Self.setStatus(Self.WAITING, Self.detail("Allow Bash: rm -rf build?"), Self.EXPIRES)]),
             .hook("claude/SessionStart", [Self.setStatus(Self.IDLE, Self.detail(""), ["--background-tasks=0"], Self.TURN_CLOSED,
-                                                          boundary: true)]),
+                                                          boundary: true),
+                                         Self.claudeConversation]),
         ])
+    }
+
+    // MARK: - Conversation tracking
+
+    private static let claudeBoundary = setStatus(IDLE, detail(""), ["--background-tasks=0"], TURN_CLOSED, boundary: true)
+
+    func testClaudeConversationIsRememberedAndForgottenWhenTheUserQuits() throws {
+        try run("claude: conversation remembered, forgotten on quit", [
+            .hook("claude/SessionStart", [Self.claudeBoundary, Self.claudeConversation]),
+            .expectConversation(Self.claudeConversationID),
+            .hook("claude/SessionEnd-exit", [Self.claudeBoundary,
+                                             Self.endConversation(Self.claudeConversationID, quit: true)]),
+            .expectConversation(nil),
+        ])
+    }
+
+    func testResumedConversationIsNamed() throws {
+        let json: [String: Any] = ["session_id": "abc", "source": "resume"]
+        XCTAssertEqual(AgentConversationChange.from(eventName: "SessionStart", json: json),
+                       .started(conversationID: "abc", directory: nil, transcript: nil))
+        XCTAssertNil(AgentConversationChange.from(eventName: "SessionStart",
+                                                  json: ["session_id": "abc", "source": "compact"]))
+        XCTAssertEqual(AgentConversationChange.from(eventName: "SessionEnd", json: json),
+                       .ended(conversationID: "abc", userQuit: false))
+        XCTAssertNil(AgentConversationChange.from(eventName: "SessionEnd", json: [:]))
+        XCTAssertNil(AgentConversationChange.from(eventName: "SessionStart", json: ["source": "resume"]))
+    }
+
+    // SessionEnd also fires when Claude Code is killed, including while macOS shuts down. The
+    // conversation ends, but it must stay resumable, or the state saved on the way down would not
+    // name it.
+    func testClaudeConversationSurvivesASessionEndThatIsNotTheUserQuitting() throws {
+        try run("claude: conversation survives an involuntary SessionEnd", [
+            .hook("claude/SessionStart", [Self.claudeBoundary, Self.claudeConversation]),
+            .hook("claude/SessionEnd-other", [Self.claudeBoundary, Self.endConversation(Self.claudeConversationID)]),
+            .expectConversation(Self.claudeConversationID),
+        ])
+    }
+
+    func testClaudeClearSwitchesToTheNewConversation() throws {
+        try run("claude: /clear switches conversations", [
+            .hook("claude/SessionStart", [Self.claudeBoundary, Self.claudeConversation]),
+            .hook("claude/SessionStart-clear", [Self.claudeBoundary,
+                                                Self.startConversation(.claude, "3e0c5a52-6f0a-4f43-9d8c-2b7d1f4c9a10")]),
+            .expectConversation("3e0c5a52-6f0a-4f43-9d8c-2b7d1f4c9a10"),
+        ])
+    }
+
+    func testCompactionKeepsTheConversation() throws {
+        try run("claude: compaction keeps the conversation", [
+            .hook("claude/SessionStart", [Self.claudeBoundary, Self.claudeConversation]),
+            .hook("claude/SessionStart-compact", []),
+            .expectConversation(Self.claudeConversationID),
+        ])
+    }
+
+    func testCodexConversationIsRememberedAndForgottenOnExit() throws {
+        try run("codex: conversation remembered, forgotten on exit", [
+            .hook("codex/SessionStart", [Self.setStatus(Self.cIDLE, Self.detail(""), ["--background-tasks=0"],
+                                                        Self.TURN_CLOSED, boundary: true),
+                                         Self.codexConversation]),
+            .expectConversation(Self.codexConversationID),
+            .hook("codex/SessionEnd", [Self.setStatus(Self.cIDLE, Self.detail(""), ["--background-tasks=0"],
+                                                      Self.TURN_CLOSED, boundary: true),
+                                       Self.endConversation(Self.codexConversationID, quit: true)]),
+            .expectConversation(nil),
+        ])
+    }
+
+    func testConversationChangeIgnoresPayloadsWithoutAnID() {
+        XCTAssertNil(AgentConversationChange.from(eventName: "SessionStart", json: ["source": "startup"]))
+        XCTAssertNil(AgentConversationChange.from(eventName: "SessionStart", json: ["session_id": ""]))
+        XCTAssertNil(AgentConversationChange.from(eventName: "SessionEnd", json: ["reason": "exit"]))
+        XCTAssertEqual(AgentConversationChange.from(eventName: "SessionEnd", json: ["session_id": "x", "reason": "exit"]),
+                       .ended(conversationID: "x", userQuit: true))
+        XCTAssertEqual(AgentConversationChange.from(eventName: "SessionStart", json: ["session_id": "x", "cwd": ""]),
+                       .started(conversationID: "x", directory: nil, transcript: nil))
+        XCTAssertEqual(AgentConversationChange.from(eventName: "SessionStart",
+                                                    json: ["session_id": "x", "transcript_path": "/t/x.jsonl"]),
+                       .started(conversationID: "x", directory: nil, transcript: "/t/x.jsonl"))
     }
 
     // MARK: - Addressing and reachability

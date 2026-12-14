@@ -10,7 +10,7 @@
 #import "iTermBuriedSessions.h"
 #import "iTermController.h"
 #import "iTermSessionPicker.h"
-#import "iTermVariableScope+Global.h"
+#import "iTerm2SharedARC-Swift.h"
 #import "iTermVariablesOutlineDelegate.h"
 #import "NSArray+iTerm.h"
 #import "NSStringITerm.h"
@@ -130,7 +130,7 @@
 }
 
 - (NSString *)displayName {
-    return @"Buried Sessions";
+    return NSLocalizedStringWithDefaultValue(@"ScriptConsole.BuriedSessions", nil, [NSBundle mainBundle], @"Buried Sessions", @"Heading in the script inspector above sessions that are hidden");
 }
 
 - (iTermVariableScope *)scope {

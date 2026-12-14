@@ -8,7 +8,6 @@
 #import "iTermSnippetsEditingViewController.h"
 
 #import "iTerm2SharedARC-Swift.h"
-#import "iTermCompetentTableRowView.h"
 #import "iTermEditSnippetWindowController.h"
 #import "iTermPreferencesBaseViewController.h"
 #import "iTermSnippetsModel.h"
@@ -172,7 +171,7 @@ static NSString *const iTermSnippetsEditingPasteboardType = @"com.googlecode.ite
     [self editSnippet:_filteredSnippets[i]];
 }
 
-- (void)defineControlsInContainer:(iTermPreferencesBaseViewController *)container
+- (void)defineControlsInContainer:(nullable iTermPreferencesBaseViewController *)container
                     containerView:(NSView *)containerView {
     [containerView addSubview:self.view];
     containerView.autoresizesSubviews = YES;

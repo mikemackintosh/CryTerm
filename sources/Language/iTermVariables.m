@@ -101,6 +101,8 @@ NSString *const iTermVariableKeyShell = @"shell";
 NSString *const iTermVariableKeyUname = @"uname";
 NSString *const iTermVariableKeyIsBroadcastSource = @"isBroadcastSource";
 NSString *const iTermVariableKeyStatus = @"status";
+NSString *const iTermVariableKeyStatusColor = @"statusColor";
+NSString *const iTermVariableKeyStatusDetail = @"statusDetail";
 
 #pragma mark - Window Context
 
@@ -216,7 +218,7 @@ NSString *const iTermVariableKeyWindowTitle = @"title";
     return _values[name];
 }
 
-- (id)valueByUnwrappingWeakVariables:(id)value {
+- (nullable id)valueByUnwrappingWeakVariables:(nullable id)value {
     iTermWeakVariables *weakVariables = [iTermWeakVariables castFrom:value];
     if (weakVariables) {
         return weakVariables.variables;
@@ -274,6 +276,8 @@ NSString *const iTermVariableKeyWindowTitle = @"title";
         }
     } else {
         [self addWeakReferenceToLinkTable:_unresolvedLinks toObject:reference forKey:parts.firstObject];
+        // Record the link so -removeAllLinks can remove it from the unresolved table too.
+        [reference addLinkToVariables:self localPath:parts.firstObject];
     }
 }
 
@@ -299,6 +303,33 @@ NSString *const iTermVariableKeyWindowTitle = @"title";
 
 - (NSArray<NSString *> *)allNames {
     return _values.allKeys;
+}
+
+- (void)setComputedValue:(nullable iTermWeakVariables *)value forVariableNamed:(NSString *)name {
+    ITAssertWithMessage(value == nil || value.isComputed, @"%@ is not computed", value);
+    ITAssertWithMessage(![name containsString:@"."], @"Computed value name %@ is not local", name);
+    if (_values[name] == value) {
+        return;
+    }
+    DLog(@"Set computed value %@ = %@ for %@", name, value, self);
+    if (value) {
+        _values[name] = value;
+    } else {
+        [_values removeObjectForKey:name];
+    }
+    [self didChangeNonterminalValueWithPath:name];
+}
+
+- (void)computedValueDidChangeForVariableNamed:(NSString *)name {
+    DLog(@"Computed value %@ changed for %@", name, self);
+    [self didChangeNonterminalValueWithPath:name];
+}
+
+- (BOOL)hasValueOrComputedValueNamed:(NSString *)name {
+    if ([self valueForVariableName:name]) {
+        return YES;
+    }
+    return [[iTermWeakVariables castFrom:_values[name]] isComputed];
 }
 
 - (void)setPrimaryKey:(nullable NSString *)primaryKey {
@@ -362,7 +393,21 @@ NSString *const iTermVariableKeyWindowTitle = @"title";
     }
 }
 
-- (NSArray *)strongArrayFromWeakArray:(NSPointerArray *)weakArray {
+// Removes zeroed weak pointers in place. -[NSPointerArray compact] does not
+// reliably remove them from a weak pointer array. The array is nil when a
+// link table has no entry for the name being looked up, and then there is
+// nothing to remove.
+static void iTermRemoveNullPointers(NSPointerArray * _Nullable array) {
+    for (NSInteger i = (NSInteger)array.count - 1; i >= 0; i--) {
+        if (![array pointerAtIndex:i]) {
+            [array removePointerAtIndex:i];
+        }
+    }
+}
+
+// Also prunes zeroed weak pointers from weakArray so it doesn't grow without bound.
+- (NSArray *)strongArrayFromWeakArray:(nullable NSPointerArray *)weakArray {
+    iTermRemoveNullPointers(weakArray);
     NSMutableArray *result = [NSMutableArray array];
     for (NSInteger i = 0; i < weakArray.count; i++) {
         void *pointer = [weakArray pointerAtIndex:i];
@@ -374,6 +419,10 @@ NSString *const iTermVariableKeyWindowTitle = @"title";
     return result;
 }
 
+- (NSInteger)numberOfLinkSlotsForNameForTesting:(NSString *)name {
+    return (NSInteger)(_resolvedLinks[name].count + _unresolvedLinks[name].count);
+}
+
 - (void)addWeakReferenceToLinkTable:(NSMutableDictionary<NSString *, NSPointerArray *> *)linkTable
                            toObject:(id<iTermVariableReference>)reference
                              forKey:(NSString *)localPath {
@@ -381,6 +430,8 @@ NSString *const iTermVariableKeyWindowTitle = @"title";
     if (!array) {
         array = [NSPointerArray weakObjectsPointerArray];
         linkTable[localPath] = array;
+    } else {
+        iTermRemoveNullPointers(array);
     }
     [array addPointer:(__bridge void * _Nullable)(reference)];
 }
@@ -395,13 +446,13 @@ NSString *const iTermVariableKeyWindowTitle = @"title";
             [array removePointerAtIndex:i];
         }
     }
-    [array compact];
+    iTermRemoveNullPointers(array);
     if (array.count == 0) {
         [linkTable removeObjectForKey:localPath];
     }
 }
 
-- (nullable iTermVariables *)setValue:(id)value forVariableNamed:(NSString *)name withSideEffects:(BOOL)sideEffects weak:(BOOL)weak {
+- (nullable iTermVariables *)setValue:(nullable id)value forVariableNamed:(NSString *)name withSideEffects:(BOOL)sideEffects weak:(BOOL)weak {
     if (name.length == 0) {
         return nil;
     }

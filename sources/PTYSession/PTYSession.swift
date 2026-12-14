@@ -117,6 +117,10 @@ class PTYSessionSwiftState: NSObject {
     /// The filter a tmux pane's session showed when a workgroup peer switch parked its pane. See
     /// -[PTYTab buryTmuxSessionShownByStandIn:].
     var tmuxFilterToRestore: String?
+    /// A reveal that should not put tmuxFilterToRestore back is being started.
+    var revealingWithoutTmuxFilter = false
+    /// What to do with tmuxFilterToRestore when the pane returns to a tab.
+    var tmuxFilterDisposition = TmuxFilterDisposition.restore
 
     // A remote review peer's input files are being written; a second Start (auto-request calls it
     // directly) must not launch twice.
@@ -195,6 +199,7 @@ class PTYSessionSwiftState: NSObject {
     // contributes to the right-extra width budget when this is true and
     // inlineChatID is non-nil.
     var inlineChatVisibilityFlag = true
+    var inlineChatWasSuppressed = false
 }
 
 // MARK: - AI Chat
@@ -1419,13 +1424,16 @@ extension PTYSession {
 }
 
 extension PTYSession {
+    /// Whether the session is a browser that started loading `url`.
     @objc(openURL:)
-    func open(url: URL) {
-        guard view?.isBrowser == true else {
-            RLog("Can't open \(url), not a browser")
-            return
+    @discardableResult
+    func open(url: URL) -> Bool {
+        guard view?.isBrowser == true, let browser = view?.browserViewController else {
+            RLog("Can't open \(redacted: url, or: "\(url.scheme ?? "no-scheme") URL"), not a browser")
+            return false
         }
-        view?.browserViewController?.loadURL(url.absoluteString)
+        browser.loadURL(url.absoluteString)
+        return true
     }
 
     @objc
@@ -1573,6 +1581,12 @@ extension PTYSession {
             KEY_HDR_CURSOR_BRIGHTNESS: nullValue,
             KEY_HDR_CURSOR_BRIGHTNESS + COLORS_LIGHT_MODE_SUFFIX: nullValue,
             KEY_HDR_CURSOR_BRIGHTNESS + COLORS_DARK_MODE_SUFFIX: nullValue,
+            KEY_HDR_TEXT: nullValue,
+            KEY_HDR_TEXT + COLORS_LIGHT_MODE_SUFFIX: nullValue,
+            KEY_HDR_TEXT + COLORS_DARK_MODE_SUFFIX: nullValue,
+            KEY_HDR_TEXT_BRIGHTNESS: nullValue,
+            KEY_HDR_TEXT_BRIGHTNESS + COLORS_LIGHT_MODE_SUFFIX: nullValue,
+            KEY_HDR_TEXT_BRIGHTNESS + COLORS_DARK_MODE_SUFFIX: nullValue,
             KEY_ANSI_0_COLOR: nullValue,
             KEY_ANSI_0_COLOR + COLORS_LIGHT_MODE_SUFFIX: nullValue,
             KEY_ANSI_0_COLOR + COLORS_DARK_MODE_SUFFIX: nullValue,
@@ -1674,9 +1688,8 @@ extension PTYSession {
         let vc = iTermBrowserViewController(
             configuration: configuration,
             sessionGuid: guid,
-            profileObserver: iTermProfilePreferenceObserver(
-                guid: justProfile[KEY_GUID]! as! String,
-                model: isDivorced ? ProfileModel.sessionsInstance() : ProfileModel.sharedInstance()),
+            profileObserver: makeBrowserProfileObserver(),
+            sharedStateProfileObserver: makeBrowserSharedStateProfileObserver(),
             profileMutator: iTermProfilePreferenceMutator(
                 model: model,
                 guid: guid),
@@ -1700,6 +1713,34 @@ extension PTYSession {
         return true
     }
 
+    // Makes the observer given to the browser user state (which holds the extension manager).
+    // Browser sessions of the same user share one user state, and it keeps the observer it was
+    // created with. This observer watches the profile this session has now, by its GUID, in
+    // the sessions model if the session is divorced and in the shared model otherwise.
+    func makeBrowserSharedStateProfileObserver() -> iTermProfilePreferenceObserver {
+        return iTermProfilePreferenceObserver(
+            guid: justProfile[KEY_GUID]! as! String,
+            model: isDivorced ? ProfileModel.sessionsInstance() : ProfileModel.sharedInstance())
+    }
+
+    // Makes the observer through which this session's browser reads the settings that belong
+    // to it alone, such as zoom, triggers and Instant Replay. It reports this session's current
+    // profile, whichever profile that is, so those settings follow edits for this session
+    // alone, edits to the shared profile it follows, and switches to another profile. A
+    // deleted shared profile changes nothing, because the session keeps its own copy.
+    func makeBrowserProfileObserver() -> iTermSessionProfileObserver {
+        return iTermSessionProfileObserver(changesFrom: self) { [weak self] in
+            self?.profile
+        }
+    }
+
+    // Called whenever this session's profile has been replaced. Observers made by
+    // makeBrowserProfileObserver() then report the keys whose values changed.
+    @objc
+    func profileMayHaveChanged() {
+        iTermSessionProfileObserver.profileMayHaveChanged(for: self)
+    }
+
     @objc
     func terminateBrowser(){
         view?.browserViewController?.terminate()
@@ -1719,24 +1760,51 @@ extension PTYSession {
 @objc
 extension PTYSession {
     func willOpenEditSessionSettings() {
-        if var triggerDicts = self.justProfile[KEY_TRIGGERS] as? [NSDictionary] {
-            var haveStats = false
-            screen.performBlock(joinedThreads: { _, state, _ in
-                let stats = state.triggerStats()
-                if stats.count == triggerDicts.count {
-                    for i in 0..<stats.count {
-                        if var dict = triggerDicts[i] as? [String: Any] {
-                            haveStats = true
-                            dict[kTriggerPerformanceKey] = stats[i].dictionaryValue
-                            triggerDicts[i] = dict as NSDictionary
-                        }
-                    }
-                }
-            })
-            if haveStats {
-                setSessionSpecificProfileValues([KEY_TRIGGERS: triggerDicts])
+        guard let triggerDicts = self.justProfile[KEY_TRIGGERS] as? [NSDictionary] else {
+            return
+        }
+        var stats = [iTermHistogram]()
+        screen.performBlock(joinedThreads: { _, state, _ in
+            stats = state.triggerStats()
+        })
+        if let updated = PTYSession.triggerDicts(triggerDicts, addingStats: stats) {
+            setSessionSpecificProfileValues([KEY_TRIGGERS: updated])
+        }
+    }
+}
+
+extension PTYSession {
+    // Trigger stats come from PTYTriggerEvaluator, which keeps only some of the profile's
+    // triggers. These are the profile indexes of the ones it keeps, in order.
+    static func indexesOfEvaluatedTriggers(in triggerDicts: [NSDictionary]) -> [Int] {
+        return triggerDicts.indices.filter { i in
+            guard let dict = triggerDicts[i] as? [AnyHashable: Any],
+                  let trigger = Trigger(fromUntrustedDict: dict) else {
+                return false
+            }
+            return PTYTriggerEvaluator.evaluatesTrigger(trigger)
+        }
+    }
+
+    // Returns the profile's triggers with each evaluated trigger's stats added, or nil if there
+    // is nothing to add or the stats don't line up with the triggers.
+    static func triggerDicts(_ triggerDicts: [NSDictionary],
+                             addingStats stats: [iTermHistogram]) -> [NSDictionary]? {
+        let indexes = indexesOfEvaluatedTriggers(in: triggerDicts)
+        guard stats.count == indexes.count else {
+            DLog("Have \(stats.count) trigger stats for \(indexes.count) evaluated triggers")
+            return nil
+        }
+        var result = triggerDicts
+        var haveStats = false
+        for (stat, i) in zip(stats, indexes) {
+            if var dict = result[i] as? [String: Any] {
+                haveStats = true
+                dict[kTriggerPerformanceKey] = stat.dictionaryValue
+                result[i] = dict as NSDictionary
             }
         }
+        return haveStats ? result : nil
     }
 }
 
@@ -1809,7 +1877,7 @@ extension PTYSession {
         do {
             data = try arrangement.it_propertyListData()
         } catch {
-            RLog("Can't serialize archive for \(location.description): \(error)")
+            RLog("Can't serialize archive for \(redacted: location.description, or: "[path]"): \(error)")
             DLog("Invalid plist at \(arrangement.it_invalidPathInPlist().d)")
             notifyArchivingFailed(location, error)
             return false
@@ -1821,7 +1889,7 @@ extension PTYSession {
                 ArchivesMenuBuilder.shared?.didAdd(path: location.filename)
                 return true
             } catch {
-                RLog("Saving to \(location.description) failed: \(error)")
+                RLog("Saving to \(redacted: location.description, or: "[path]") failed: \(error)")
                 notifyArchivingFailed(location, error)
             }
             return false
@@ -1833,7 +1901,7 @@ extension PTYSession {
                     ArchivesMenuBuilder.shared?.didAdd(path: location.filename)
                 }
             } catch {
-                RLog("Saving to \(location.description) failed: \(error)")
+                RLog("Saving to \(redacted: location.description, or: "[path]") failed: \(error)")
                 notifyArchivingFailed(location, error)
             }
         }
@@ -2394,13 +2462,19 @@ extension PTYSession {
     // restoration) that have no selector selection to resolve.
     func reloadDiffWithDeferralIfNeeded(resolveCommand: (() -> String?)? = nil) {
         let ready = workgroupInstance?.diffLaunchReady ?? false
-        RLog("PTYSession[\(guid)]: reloadDiffWithDeferralIfNeeded ready=\(ready) hasPendingDiffLaunch=\(hasPendingDiffLaunch) restartable=\(isRestartable())")
+        // diffLaunchReady is false for stale state. In that case, poll
+        // and let the result launch the diff or show the waiting overlay.
+        let stale = !(workgroupInstance?.gitStateIsFresh ?? true)
+        RLog("PTYSession[\(guid)]: reloadDiffWithDeferralIfNeeded ready=\(ready) stale=\(stale) hasPendingDiffLaunch=\(hasPendingDiffLaunch) restartable=\(isRestartable())")
         if hasPendingDiffLaunch {
             if ready {
                 RLog("PTYSession[\(guid)]: reloadDiffWithDeferralIfNeeded firing pending diff launch (State A)")
                 firePendingDiffLaunch()
             } else {
                 RLog("PTYSession[\(guid)]: reloadDiffWithDeferralIfNeeded waiting, launch not ready (State A)")
+                if stale {
+                    workgroupInstance?.requestFreshGitState()
+                }
             }
             return
         }
@@ -2443,8 +2517,15 @@ extension PTYSession {
             restartWithCurrentSelection()
             return
         }
-        RLog("PTYSession[\(guid)]: reloadDiffWithDeferralIfNeeded queuing restart and showing waiting overlay (State B, not ready)")
         pendingDiffLaunch = restartWithCurrentSelection
+        // Assigned before polling: the poll can answer from cache before
+        // requestFreshGitState returns. Its result fires the restart, or
+        // shows the queued-reload overlay if there's nothing to diff.
+        if stale, workgroupInstance?.requestFreshGitState() == true {
+            RLog("PTYSession[\(guid)]: reloadDiffWithDeferralIfNeeded queuing restart until fresh git state arrives (State B, stale)")
+            return
+        }
+        RLog("PTYSession[\(guid)]: reloadDiffWithDeferralIfNeeded queuing restart and showing waiting overlay (State B, not ready)")
         // Queued-reload variant of the overlay: the previous diff
         // output is still on screen behind the panel. Cancel clears
         // pendingDiffLaunch without firing it, so an accidental
@@ -2453,12 +2534,18 @@ extension PTYSession {
     }
 
     // Whether the user can currently see this session: it has a live
-    // delegate (a buried peer has none) and its tab is the selected one.
-    // Gates the deferred .diff launch so the diff runs against the tree
-    // as it stands when the session is actually shown, not whenever the
-    // poller first happened to see a change.
+    // delegate (a buried peer has none) and its tab is the selected one,
+    // or the companion app is streaming it. Gates the deferred .diff
+    // launch so the diff runs against the tree as it stands when the
+    // session is actually shown, not whenever the poller first happened
+    // to see a change.
     var isVisibleForDeferredDiff: Bool {
-        return delegate?.sessionBelongsToVisibleTab() ?? false
+        if delegate?.sessionBelongsToVisibleTab() ?? false {
+            return true
+        }
+        return MainActor.assumeIsolated {
+            CompanionWatchedSessions.contains(self)
+        }
     }
 
     // Called when a .diff session may have become visible (a peer swapped
@@ -2486,10 +2573,15 @@ extension PTYSession {
         guard workgroupSessionMode == .diff,
               hasPendingDiffLaunch,
               isVisibleForDeferredDiff,
-              workgroupInstance?.diffLaunchReady == true else {
+              let instance = workgroupInstance else {
             return
         }
-        firePendingDiffLaunch()
+        if instance.diffLaunchReady {
+            firePendingDiffLaunch()
+        } else if !instance.gitStateIsFresh {
+            // The poll's result launches the diff if there's something to show.
+            instance.requestFreshGitState()
+        }
     }
 
     // Build a peer session for a workgroup's configured peer, driven
@@ -2543,10 +2635,11 @@ extension PTYSession {
                     // Browser profile + configured URL: seed
                     // KEY_INITIAL_URL so the browser session's
                     // deferred-URL load picks it up.
-                    if !config.urlString.isEmpty,
+                    let initialURLString = config.initialURLString
+                    if !initialURLString.isEmpty,
                        let customCommand = profile[KEY_CUSTOM_COMMAND as String] as? String,
                        customCommand == kProfilePreferenceCommandTypeBrowserValue {
-                        profile[KEY_INITIAL_URL as String] = config.urlString
+                        profile[KEY_INITIAL_URL as String] = initialURLString
                     }
 
                     let newSession = factory.newSession(withProfile: profile,
@@ -2586,7 +2679,9 @@ extension PTYSession {
                     // into the launcher directly, bypassing the
                     // bookmarkCommandSwiftyString: wrapping path.
                     newSession.workgroupSessionMode = config.mode
-                    let urlString = config.urlString.isEmpty ? nil : config.urlString
+                    // As splits and tabs get it (see WorkgroupSessionSpawner):
+                    // a URL template starts blank rather than as its literal text.
+                    let urlString = initialURLString.isEmpty ? nil : initialURLString
 
                     // .codeReview mode defers the entire spawn: bury and
                     // fulfill the promise immediately so the workgroup
@@ -3017,8 +3112,25 @@ extension PTYSession {
         get { swiftState.inlineChatVisibilityFlag }
         set {
             swiftState.inlineChatVisibilityFlag = newValue
+            swiftState.inlineChatWasSuppressed = false
             inlineChatDidChange()
         }
+    }
+
+    // Whether the inline chat panel is actually shown. While AI is disallowed no
+    // chat is shown, but inlineChatVisible keeps its value so the panel comes
+    // back if AI is allowed again. iTermRightGutterController observes advanced
+    // settings, so changing the setting takes effect immediately.
+    @objc var inlineChatEffectivelyVisible: Bool {
+        return inlineChatID != nil && inlineChatVisible && iTermAdvancedSettingsModel.generativeAIAllowed()
+    }
+
+    // Set when the panel was left out because AI is disallowed. If it later
+    // appears it's because the setting changed, not because the user asked for
+    // the chat, so it shouldn't take keyboard focus.
+    var inlineChatWasSuppressed: Bool {
+        get { swiftState.inlineChatWasSuppressed }
+        set { swiftState.inlineChatWasSuppressed = newValue }
     }
 
     @objc func inlineChatDidChange() {
@@ -3766,5 +3878,22 @@ extension PTYSession {
                                  host: host,
                                  windowName: windowName,
                                  text: text)
+    }
+}
+
+// MARK: - Profile switching
+extension PTYSession {
+    /// Whether the session's name was given to this session alone. That is
+    /// the case when the session is divorced from the shared profile it came
+    /// from and its name differs from that profile's name, as it does after
+    /// the user renames the session. A session switching to another shared
+    /// profile keeps such a name and otherwise takes the new profile's name.
+    @objc var hasNameOfItsOwn: Bool {
+        guard isDivorced,
+              let originalGuid = justProfile[KEY_ORIGINAL_GUID] as? String,
+              let originalProfile = ProfileModel.sharedInstance().bookmark(withGuid: originalGuid) else {
+            return false
+        }
+        return (originalProfile[KEY_NAME] as? String) != (justProfile[KEY_NAME] as? String)
     }
 }

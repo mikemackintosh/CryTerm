@@ -9,9 +9,7 @@
 #import "SFSymbolEnum/SFSymbolEnum.h"
 
 #import "ITAddressBookMgr.h"
-#import "iTermFocusablePanel.h"
 #import "iTermHighlightLineTrigger.h"
-#import "iTermOptionallyBordered.h"
 #import "iTerm2SharedARC-Swift.h"
 #import "iTermTuple.h"
 #import "iTermUserDefaults.h"
@@ -25,7 +23,32 @@
 
 #import <ColorPicker/ColorPicker.h>
 
-static const CGFloat kLabelWidth = 124;
+// The labels' column: wide enough for English, and for the widest label in a longer language.
+static CGFloat iTermAddTriggerLabelWidth(void) {
+    static CGFloat width;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSArray<NSString *> *labels = @[
+            NSLocalizedStringWithDefaultValue(@"AddTrigger.ActionLabel", nil, [NSBundle mainBundle], @"Action:", @"Label for the trigger action popup"),
+            NSLocalizedStringWithDefaultValue(@"AddTrigger.ContentRegexLabel", nil, [NSBundle mainBundle], @"Content Regex:", @"Label for the content regex text field"),
+            NSLocalizedStringWithDefaultValue(@"AddTrigger.CPUTimeLabel", nil, [NSBundle mainBundle], @"CPU Time:", @"Label for the performance CPU time histogram"),
+            NSLocalizedStringWithDefaultValue(@"AddTrigger.JobLabel", nil, [NSBundle mainBundle], @"Job:", @"Label for the job text field"),
+            NSLocalizedStringWithDefaultValue(@"AddTrigger.MatchAgainstLabel", nil, [NSBundle mainBundle], @"Match Against:", @"Label for the match type popup"),
+            NSLocalizedStringWithDefaultValue(@"AddTrigger.NameLabel", nil, [NSBundle mainBundle], @"Name:", @"Label for the trigger name text field"),
+            NSLocalizedStringWithDefaultValue(@"AddTrigger.ParametersLabel", nil, [NSBundle mainBundle], @"Parameters:", @"Label for the event parameters row"),
+            NSLocalizedStringWithDefaultValue(@"AddTrigger.RegexLabel", nil, [NSBundle mainBundle], @"Regular Expression:", @"Label for the regular expression text field"),
+            NSLocalizedStringWithDefaultValue(@"AddTrigger.URLRegexLabel", nil, [NSBundle mainBundle], @"URL Regex:", @"Label for the URL regex text field in browser mode"),
+        ];
+        NSDictionary *attributes = @{ NSFontAttributeName: [NSFont systemFontOfSize:[NSFont systemFontSize]] };
+        CGFloat widest = 0;
+        for (NSString *label in labels) {
+            // A text field's cell pads its text by a few points.
+            widest = MAX(widest, ceil([label sizeWithAttributes:attributes].width) + 6);
+        }
+        width = MAX(124, widest);
+    });
+    return width;
+}
 
 // Identifies a field row so dispatch does not depend on the (localizable) label text.
 typedef NS_ENUM(NSInteger, iTermAddTriggerField) {
@@ -391,7 +414,7 @@ typedef NS_ENUM(NSInteger, iTermAddTriggerField) {
                                                                     toItem:paramWrapperView
                                                                  attribute:NSLayoutAttributeLeading
                                                                 multiplier:1.0
-                                                                  constant:kLabelWidth + 6]];
+                                                                  constant:iTermAddTriggerLabelWidth() + 6]];
     [paramWrapperView addConstraint:[NSLayoutConstraint constraintWithItem:_paramContainerView
                                                                  attribute:NSLayoutAttributeTrailing
                                                                  relatedBy:NSLayoutRelationEqual
@@ -474,7 +497,7 @@ typedef NS_ENUM(NSInteger, iTermAddTriggerField) {
                                                                   toItem:performanceRow
                                                                attribute:NSLayoutAttributeLeading
                                                               multiplier:1.0
-                                                                constant:kLabelWidth]];
+                                                                constant:iTermAddTriggerLabelWidth()]];
     [performanceRow addConstraint:[NSLayoutConstraint constraintWithItem:performanceLabel
                                                                attribute:NSLayoutAttributeTop
                                                                relatedBy:NSLayoutRelationEqual
@@ -615,6 +638,10 @@ typedef NS_ENUM(NSInteger, iTermAddTriggerField) {
         case iTermAddTriggerFieldJob:
             _jobTextField = textField;
             _jobTextField.placeholderString = NSLocalizedStringWithDefaultValue(@"AddTrigger.JobPlaceholder", nil, [NSBundle mainBundle], @"Trigger enabled only for this job (e.g., emacs)", @"Placeholder for the job text field");
+            // Long in some languages: it ends with an ellipsis, and the whole of it is a tooltip.
+            _jobTextField.usesSingleLineMode = YES;
+            _jobTextField.lineBreakMode = NSLineBreakByTruncatingTail;
+            _jobTextField.toolTip = _jobTextField.placeholderString;
             break;
     }
     
@@ -646,7 +673,7 @@ typedef NS_ENUM(NSInteger, iTermAddTriggerField) {
                                                           toItem:nil
                                                        attribute:NSLayoutAttributeNotAnAttribute
                                                       multiplier:1.0
-                                                        constant:kLabelWidth]];
+                                                        constant:iTermAddTriggerLabelWidth()]];
         [row addConstraint:[NSLayoutConstraint constraintWithItem:label
                                                        attribute:NSLayoutAttributeCenterY
                                                        relatedBy:NSLayoutRelationEqual
@@ -735,7 +762,7 @@ typedef NS_ENUM(NSInteger, iTermAddTriggerField) {
                                                           toItem:nil
                                                        attribute:NSLayoutAttributeNotAnAttribute
                                                       multiplier:1.0
-                                                        constant:kLabelWidth]];
+                                                        constant:iTermAddTriggerLabelWidth()]];
         [row addConstraint:[NSLayoutConstraint constraintWithItem:label
                                                        attribute:NSLayoutAttributeCenterY
                                                        relatedBy:NSLayoutRelationEqual
@@ -843,7 +870,7 @@ typedef NS_ENUM(NSInteger, iTermAddTriggerField) {
                                                       toItem:nil
                                                    attribute:NSLayoutAttributeNotAnAttribute
                                                   multiplier:1.0
-                                                    constant:kLabelWidth]];
+                                                    constant:iTermAddTriggerLabelWidth()]];
     [row addConstraint:[NSLayoutConstraint constraintWithItem:label
                                                    attribute:NSLayoutAttributeCenterY
                                                    relatedBy:NSLayoutRelationEqual
@@ -936,7 +963,7 @@ typedef NS_ENUM(NSInteger, iTermAddTriggerField) {
                                                       toItem:nil
                                                    attribute:NSLayoutAttributeNotAnAttribute
                                                   multiplier:1.0
-                                                    constant:kLabelWidth]];
+                                                    constant:iTermAddTriggerLabelWidth()]];
     [row addConstraint:[NSLayoutConstraint constraintWithItem:label
                                                    attribute:NSLayoutAttributeCenterY
                                                    relatedBy:NSLayoutRelationEqual
@@ -1056,7 +1083,7 @@ typedef NS_ENUM(NSInteger, iTermAddTriggerField) {
                                                        toItem:nil
                                                     attribute:NSLayoutAttributeNotAnAttribute
                                                    multiplier:1.0
-                                                     constant:kLabelWidth]];
+                                                     constant:iTermAddTriggerLabelWidth()]];
     [row addConstraint:[NSLayoutConstraint constraintWithItem:label
                                                     attribute:NSLayoutAttributeFirstBaseline
                                                     relatedBy:NSLayoutRelationEqual
@@ -1142,7 +1169,7 @@ typedef NS_ENUM(NSInteger, iTermAddTriggerField) {
                                                       toItem:nil
                                                    attribute:NSLayoutAttributeNotAnAttribute
                                                   multiplier:1.0
-                                                    constant:kLabelWidth + 6]];
+                                                    constant:iTermAddTriggerLabelWidth() + 6]];
     
     [row addConstraint:[NSLayoutConstraint constraintWithItem:_instantButton
                                                    attribute:NSLayoutAttributeLeading
@@ -1230,7 +1257,7 @@ typedef NS_ENUM(NSInteger, iTermAddTriggerField) {
                                                        toItem:nil
                                                     attribute:NSLayoutAttributeNotAnAttribute
                                                    multiplier:1.0
-                                                     constant:kLabelWidth + 6]];
+                                                     constant:iTermAddTriggerLabelWidth() + 6]];
     [row addConstraint:[NSLayoutConstraint constraintWithItem:_leaderOnlyButton
                                                     attribute:NSLayoutAttributeLeading
                                                     relatedBy:NSLayoutRelationEqual
@@ -1299,7 +1326,7 @@ typedef NS_ENUM(NSInteger, iTermAddTriggerField) {
                                                       toItem:nil
                                                    attribute:NSLayoutAttributeNotAnAttribute
                                                   multiplier:1.0
-                                                    constant:kLabelWidth]];
+                                                    constant:iTermAddTriggerLabelWidth()]];
     [row addConstraint:[NSLayoutConstraint constraintWithItem:label
                                                    attribute:NSLayoutAttributeCenterY
                                                    relatedBy:NSLayoutRelationEqual
@@ -1467,7 +1494,7 @@ typedef NS_ENUM(NSInteger, iTermAddTriggerField) {
 }
 
 - (__kindof Trigger *)prototypeOfClass:(Class)theClass {
-    return [_prototypes objectPassingTest:^BOOL(Trigger *element, NSUInteger index, BOOL *stop) {
+    return [_prototypes it_objectPassingTest:^BOOL(Trigger *element, NSUInteger index, BOOL *stop) {
         return [element isKindOfClass:theClass];
     }];
 }
@@ -1697,6 +1724,16 @@ typedef NS_ENUM(NSInteger, iTermAddTriggerField) {
     return _prototypes.firstObject;
 }
 
+- (void)setInterpolatedStrings:(BOOL)interpolatedStrings {
+    if (interpolatedStrings == _interpolatedStrings) {
+        return;
+    }
+    _interpolatedStrings = interpolatedStrings;
+    if (_currentTrigger) {
+        [self updateCustomViewForTrigger:_currentTrigger value:_currentTrigger.param];
+    }
+}
+
 - (void)updateCustomViewForTrigger:(Trigger *)trigger value:(id)value {
     // Collapse the parameter row when the trigger has no parameter (e.g. Exit
     // Workgroup); otherwise its empty 21pt height plus the stack's spacing
@@ -1737,7 +1774,13 @@ typedef NS_ENUM(NSInteger, iTermAddTriggerField) {
     }
     
     // Set appropriate height based on view type
-    CGFloat height = (popup || [trigger paramIsComboBoxAndTwoColorWells]) ? 25 : 21;
+    CGFloat height;
+    if ([trigger paramIsComboBoxAndTwoColorWells]) {
+        // This view stacks several rows and knows its own height.
+        height = NSHeight(view.frame);
+    } else {
+        height = popup ? 25 : 21;
+    }
     [_paramContainerView addConstraint:[NSLayoutConstraint constraintWithItem:_paramContainerView
                                                                     attribute:NSLayoutAttributeHeight
                                                                     relatedBy:NSLayoutRelationEqual
@@ -1970,6 +2013,7 @@ typedef NS_ENUM(NSInteger, iTermAddTriggerField) {
         id updated = [_currentTrigger paramByReplacingComboBoxValue:value
                                                             inParam:_currentTrigger.param];
         [_currentTrigger setParam:updated];
+        [TriggerController updateColorWellsBesideComboBox:comboBox trigger:_currentTrigger param:updated];
         if (_didChange) {
             _didChange();
         }
@@ -1996,6 +2040,7 @@ typedef NS_ENUM(NSInteger, iTermAddTriggerField) {
         id updated = [_currentTrigger paramByReplacingComboBoxValue:value
                                                             inParam:_currentTrigger.param];
         [_currentTrigger setParam:updated];
+        [TriggerController updateColorWellsBesideComboBox:comboBox trigger:_currentTrigger param:updated];
         if (_didChange) {
             _didChange();
         }
@@ -2016,6 +2061,7 @@ typedef NS_ENUM(NSInteger, iTermAddTriggerField) {
         if ([textField.identifier isEqual:kStatusTextComboBoxIdentifier]) {
             param = [_currentTrigger paramByReplacingComboBoxValue:textField.stringValue
                                                            inParam:param];
+            [TriggerController updateColorWellsBesideComboBox:textField trigger:_currentTrigger param:param];
         } else if ([textField.identifier isEqual:kTwoPraramNameColumnIdentifier]) {
             iTermTuple<NSString *, NSString *> *pair = [iTermTwoParameterTriggerCodec tupleFromString:[NSString castFrom:param]];
             pair.firstObject = textField.stringValue;

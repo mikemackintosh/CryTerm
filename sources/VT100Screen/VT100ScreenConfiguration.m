@@ -60,6 +60,8 @@
 @property (nonatomic, readwrite) BOOL wantsCommandChangeNotifications;
 @property (nonatomic, readwrite) BOOL osc52;
 @property (nonatomic, readwrite) BOOL sessionIsVisible;
+@property (nonatomic, readwrite) BOOL smartCursorColor;
+@property (nonatomic, readwrite) BOOL selectedTextKeepsItsColor;
 @property (nonatomic, readwrite) BOOL audibleBell;
 @property (nonatomic, readwrite) BOOL showBellIndicator;
 @property (nonatomic, readwrite) BOOL flashBell;
@@ -120,6 +122,8 @@
 @synthesize wantsCommandChangeNotifications = _wantsCommandChangeNotifications;
 @synthesize osc52 = _osc52;
 @synthesize sessionIsVisible = _sessionIsVisible;
+@synthesize smartCursorColor = _smartCursorColor;
+@synthesize selectedTextKeepsItsColor = _selectedTextKeepsItsColor;
 @synthesize audibleBell = _audibleBell;
 @synthesize showBellIndicator = _showBellIndicator;
 @synthesize flashBell = _flashBell;
@@ -184,6 +188,8 @@
         _wantsCommandChangeNotifications = other.wantsCommandChangeNotifications;
         _osc52 = other.osc52;
         _sessionIsVisible = other.sessionIsVisible;
+        _smartCursorColor = other.smartCursorColor;
+        _selectedTextKeepsItsColor = other.selectedTextKeepsItsColor;
         _audibleBell = other.audibleBell;
         _showBellIndicator = other.showBellIndicator;
         _flashBell = other.flashBell;
@@ -256,6 +262,8 @@
                             @"wantsCommandChangeNotifications": @(_wantsCommandChangeNotifications),
                             @"osc52": @(_osc52),
                             @"sessionIsVisible": @(_sessionIsVisible),
+                            @"smartCursorColor": @(_smartCursorColor),
+                            @"selectedTextKeepsItsColor": @(_selectedTextKeepsItsColor),
                             @"audibleBell": @(_audibleBell),
                             @"showBellIndicator": @(_showBellIndicator),
                             @"flashBell": @(_flashBell),
@@ -331,6 +339,8 @@
 @dynamic wantsCommandChangeNotifications;
 @dynamic osc52;
 @dynamic sessionIsVisible;
+@dynamic smartCursorColor;
+@dynamic selectedTextKeepsItsColor;
 @dynamic audibleBell;
 @dynamic showBellIndicator;
 @dynamic flashBell;

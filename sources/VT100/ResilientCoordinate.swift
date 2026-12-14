@@ -67,11 +67,22 @@ class ResilientCoordinate: NSObject {
     }
     fileprivate var location: Location {
         didSet {
+            // dictionaryValue depends on location, plus whether a fold or porthole mark is still
+            // alive. Losing that mark encodes as invalid without a new generation, so the saved
+            // record keeps the old guid. That is fine: on restore the guid fails to resolve and the
+            // coordinate stays unresolved, which behaves the same as invalid.
+            // Notifications (resize, clear, lines shifted) move the location without the owning
+            // mark's knowledge; the mark's generation includes this one to catch that.
+            generation = iTermGenerationNext()
             if case .invalid = location {
                 NotificationCenter.default.removeObserver(self)
             }
         }
     }
+
+    /// Restorable-state generation. Changes whenever the encoded form may have. See
+    /// iTermGeneration.h.
+    @objc private(set) var generation: Int = iTermGenerationNext()
 
     // YES for the end of a half-open ResilientCoordinateRange. An exclusive end may sit one past the
     // last column (x == width) to include a row's last cell, as a right prompt that ends at the
@@ -198,9 +209,18 @@ extension ResilientCoordinate {
                                                object: guid)
     }
 
-    private func invalidateIfCleared(mark: iTermMark?, intervalConverterObj: Any?, absY: Int) {
+    /// A fold or porthole mark that starts on a kept line moves with its text, and a coordinate
+    /// inside it is relative to the mark, so it stays as it is. Otherwise a mark at or below
+    /// `absY` lost its text.
+    private func invalidateIfCleared(mark: iTermMark?,
+                                     intervalConverterObj: Any?,
+                                     absY: Int,
+                                     kept: RCClearToEndNotification.KeptLines?) {
         if let intervalConverterObj, let mark {
             let markAbsCoord = VT100GridAbsCoordRangeByInvokingIntervalConverter(intervalConverterObj, mark)
+            if let kept, kept.lines.contains(markAbsCoord.start.y) {
+                return
+            }
             if markAbsCoord.start.y >= absY {
                 location = .invalid
             }
@@ -249,6 +269,12 @@ class ResilientCoordinateRange: NSObject {
         self.end = end
         end.isExclusiveEnd = true
         super.init()
+    }
+
+    /// Restorable-state generation of the encoded form. Both endpoints draw from the shared
+    /// counter, so the max changes whenever either one does.
+    @objc var generation: Int {
+        return max(start.generation, end.generation)
     }
 
     @objc convenience init(dataSource: ResilientCoordinateDataSource,
@@ -431,15 +457,21 @@ extension ResilientCoordinate {
             it_fatalError("No absY in user info \(d(notification.userInfo))")
         }
         let intervalConverterObj = notification.userInfo?[RCClearToEndNotification.intervalConverterKey]
+        let kept = RCClearToEndNotification.KeptLines(userInfo: notification.userInfo)
         switch location {
         case .coord(let coord):
-            if coord.y >= absY {
+            if let kept, kept.lines.contains(coord.y) {
+                // The text of this line was put back higher up, so the location moves with it.
+                if kept.movedUpBy != 0 {
+                    location = .coord(VT100GridAbsCoord(x: coord.x, y: coord.y - kept.movedUpBy))
+                }
+            } else if coord.y >= absY {
                 location = .invalid
             }
         case .fold(mark: let mark, coord: _):
-            invalidateIfCleared(mark: mark.value, intervalConverterObj: intervalConverterObj, absY: absY)
+            invalidateIfCleared(mark: mark.value, intervalConverterObj: intervalConverterObj, absY: absY, kept: kept)
         case .porthole(mark: let mark, coord: _):
-            invalidateIfCleared(mark: mark.value, intervalConverterObj: intervalConverterObj, absY: absY)
+            invalidateIfCleared(mark: mark.value, intervalConverterObj: intervalConverterObj, absY: absY, kept: kept)
         case .unresolvedCoord, .unresolvedFold, .unresolvedPorthole:
             // Unresolved RCs are pre-resolution: until bind/resolveUnresolved
             // runs, the notification handlers leave them alone. (For .unresolved*

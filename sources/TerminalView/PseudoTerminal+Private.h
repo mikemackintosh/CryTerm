@@ -77,6 +77,11 @@ extern NSString *const TERMINAL_ARRANGEMENT_LAYOUT_LOCKED;
     // In the process of zooming in Lion or later.
     BOOL zooming_;
 
+    // windowDidResize: ignored a resize because zooming_ was set. If the zoom
+    // was not a live resize, nothing else replays it, so resetting the zoom
+    // must. Issue 13213.
+    BOOL _resizeIgnoredWhileZooming;
+
     // When you enter full-screen mode the old frame size is saved here. When
     // full-screen mode is exited that frame is restored.
     NSRect oldFrame_;
@@ -157,6 +162,39 @@ extern NSString *const TERMINAL_ARRANGEMENT_LAYOUT_LOCKED;
 - (NSArray *)screenConfiguration;
 - (void)safelySetSessionSize:(PTYSession*)aSession rows:(int)rows columns:(int)columns;
 
+// For the multi-tab selection actions in PseudoTerminal+MultiTabActions.swift.
+- (NSArray<PTYTab *> *)tabsForTabViewItems:(NSArray<NSTabViewItem *> *)items NS_SWIFT_NAME(tabsForTabViewItems(_:));
+- (void)reconcileTabGroupDefinitionForTab:(PTYTab *)tab NS_SWIFT_NAME(reconcileTabGroupDefinition(for:));
+- (void)expandTabGroupIfSelectedTabIsCollapsed;
+- (void)settleTabGroupCollapsedStateAfterReorder;
+- (void)performWithTabGroupAutoExpandSuppressed:(void (NS_NOESCAPE ^)(void))block NS_SWIFT_NAME(performWithTabGroupAutoExpandSuppressed(_:));
+- (void)closeTabs:(NSArray<PTYTab *> *)tabsToClose
+      confirmWith:(NSString *)question
+   skippingPinned:(BOOL)skipPinned
+    alwaysConfirm:(BOOL)alwaysConfirm
+    beforeClosing:(void (^)(void))beforeClosing NS_SWIFT_NAME(closeTabs(_:confirmWith:skippingPinned:alwaysConfirm:beforeClosing:));
+- (NSDictionary *)arrangementWithTabs:(NSArray<PTYTab *> *)tabs
+                    includingContents:(BOOL)includeContents
+                 representsThisWindow:(BOOL)representsThisWindow;
+- (PTYTab *)openTabWithArrangement:(NSDictionary *)arrangement
+                             named:(NSString *)arrangementName
+                   hasFlexibleView:(BOOL)hasFlexible
+                           viewMap:(NSDictionary<NSNumber *, SessionView *> *)viewMap
+                        sessionMap:(NSDictionary<NSString *, PTYSession *> *)sessionMap
+                partialAttachments:(NSDictionary *)partialAttachments
+                           options:(NSDictionary *)options;
+- (PseudoTerminal *)it_moveTabToNewWindow:(PTYTab *)aTab ungroup:(BOOL)ungroup NS_SWIFT_NAME(it_moveTab(toNewWindow:ungroup:));
+// For dragging several selected tabs together.
+- (NSArray<PTYTab *> *)tabOrderMovingTabs:(NSArray<PTYTab *> *)tabs beforeTabViewItem:(NSTabViewItem *)anchor NS_SWIFT_NAME(tabOrder(moving:before:));
+- (void)applyTabOrder:(NSArray<PTYTab *> *)target;
+- (PseudoTerminal *)terminalForTabBar:(PSMTabBarControl *)bar NS_SWIFT_NAME(terminal(forTabBar:));
+- (void)resolveDroppedTabGroupMembership:(PTYTab *)droppedTab
+                       insideGroupWithID:(NSString *)insideGroup;
+
 @end
+
+// An -openTabWithArrangement:... option: the window index at which to insert
+// the tab.
+extern NSString *const iTermOpenTabArrangementInsertionIndexKey;
 
 

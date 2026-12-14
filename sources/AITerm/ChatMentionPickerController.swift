@@ -303,7 +303,9 @@ final class ChatMentionPickerController: NSObject, NSOutlineViewDataSource, NSOu
         let windowGlyphs = modifierGlyphs(forTag: Int(iTermPreferences.int(forKey: kPreferenceKeySwitchWindowModifier)))
         var windowNodes: [Node] = []
         for term in controller.terminals() {
-            let tabs = term.tabs() ?? []
+            // In the order the tab shortcuts follow, which is the tab bar's
+            // when it is sorted.
+            let tabs = term.tabsInShortcutOrder()
             var tabNodes: [Node] = []
             for (index, tab) in tabs.enumerated() {
                 let paneNodes = paneNodes(for: tab, matches: matches)
@@ -346,7 +348,7 @@ final class ChatMentionPickerController: NSObject, NSOutlineViewDataSource, NSOu
         }
     }
 
-    // Mirrors iTermApplication.switchToTabInTabView: digits 1-8 select tabs by
+    // Mirrors iTermApplication.switchToTabInWindowController: digits 1-8 select tabs by
     // position; digit 9 always selects the last tab.
     private static func tabShortcut(index: Int, count: Int, glyphs: String?) -> String? {
         guard let glyphs else { return nil }
@@ -452,7 +454,7 @@ final class ChatMentionPickerController: NSObject, NSOutlineViewDataSource, NSOu
         }
         previewPanel.show(for: session,
                           title: session.name,
-                          detail: detail(for: session),
+                          detail: Self.detail(for: session),
                           parentFrame: panel.frame,
                           parentWindow: hostWindow)
     }
@@ -490,13 +492,16 @@ final class ChatMentionPickerController: NSObject, NSOutlineViewDataSource, NSOu
         highlightedSessionView = view
     }
 
-    private func detail(for session: PTYSession) -> String {
+    static func detail(for session: PTYSession) -> String {
         guard let tab = session.delegate as? PTYTab else { return "" }
+        // The tab's position. objectCount is the number the tab bar draws,
+        // which is 0 when tab numbers are hidden.
+        let tabNumber = tab.tabNumber()
         let windowTitle = tab.realParentWindow()?.window?.title ?? ""
         if windowTitle.isEmpty {
-            return String(localized: "ChatMentionPickerController.Tab", defaultValue: "Tab \(tab.objectCount)", comment: "Detail line showing a tab number")
+            return String(localized: "ChatMentionPickerController.Tab", defaultValue: "Tab \(tabNumber)", comment: "Detail line showing a tab number")
         }
-        return String(localized: "ChatMentionPickerController.TabWithWindow", defaultValue: "Tab \(tab.objectCount) · \(windowTitle)", comment: "Detail line showing a tab number and its window title")
+        return String(localized: "ChatMentionPickerController.TabWithWindow", defaultValue: "Tab \(tabNumber) · \(windowTitle)", comment: "Detail line showing a tab number and its window title")
     }
 
     // MARK: - Actions

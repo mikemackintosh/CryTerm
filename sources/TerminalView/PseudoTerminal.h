@@ -23,6 +23,7 @@
 
 @class PTYSession;
 @class PSMTabBarControl;
+@class iTermTabBarSearchController;
 @class TabColorPickerState;
 @class iTermBrowserWebView;
 @class iTermPromptOnCloseReason;
@@ -51,6 +52,9 @@ extern NSString *const iTermSelectedTabDidChange;
 extern NSString *const iTermWindowDidCloseNotification;
 extern NSString *const iTermTabDidCloseNotification;
 extern NSString *const iTermDidCreateTerminalWindowNotification;
+// In a window's saved initial profile: the GUID of the profile whose rich tab
+// content settings the window follows.
+extern NSString *const iTermTabContentFollowedProfileGUIDKey;
 
 // This class is 1:1 with windows. It controls the tabs, the window's fullscreen
 // status, and coordinates resizing of sessions (either session-initiated
@@ -60,6 +64,7 @@ extern NSString *const iTermDidCreateTerminalWindowNotification;
 @interface PseudoTerminal : NSWindowController <
   iTermInstantReplayDelegate,
   iTermPresentationControllerManagedWindowController,
+  iTermSessionRestorationStatusProtocol,
   iTermSubscribable,
   iTermWeaklyReferenceable,
   iTermWindowController,
@@ -109,6 +114,9 @@ extern NSString *const iTermDidCreateTerminalWindowNotification;
 @property(nonatomic, readonly) iTermSessionFactory *sessionFactory;
 @property(nonatomic, readonly) int number;
 @property(nonatomic, readonly) Profile *initialProfile;
+// The GUID of the profile whose rich tab content settings this window uses, or
+// nil if it has none yet.
+@property(nonatomic, readonly) NSString *richTabContentProfileGUID;
 @property(nonatomic, readonly) iTermVariableScope<iTermWindowScope> *scope;
 @property(nonatomic, readonly) NSWindowCollectionBehavior desiredWindowCollectionBehavior;
 @property(nonatomic, readonly) BOOL isReplacingWindow;
@@ -378,6 +386,10 @@ deferringExpansion:(BOOL)deferExpansion;
 // Return the smallest allowable width for this terminal.
 - (float)minWidth;
 
+// Window > Lock Size and Window > Lock Location.
+@property(nonatomic, readonly) BOOL sizeLocked;
+@property(nonatomic, readonly) BOOL locationLocked;
+
 + (BOOL)arrangement:(NSDictionary *)arrangement
          passesTest:(BOOL (^NS_NOESCAPE)(NSDictionary *candidate))closure;
 + (NSDictionary *)modifiedArrangement:(NSDictionary *)arrangement
@@ -425,6 +437,17 @@ deferringExpansion:(BOOL)deferExpansion;
 // Call after changing the tab order (or a tab's pinned/group state) to repair the
 // tab-group contiguity invariant and re-push membership to the tab bar.
 - (void)tabsDidReorder;
+// Whether the tab bar's search field is being typed in.
+- (BOOL)tabBarSearchFieldHasFocus;
+// Whether the tab bar's search has a query, so it hides tabs that don't match.
+- (BOOL)isSearchingTabBar;
+// Whether the tab bar shows tabs sorted by status or directory, without
+// their groups.
+- (BOOL)tabBarIsSorted;
+
+// The vertical tab bar's search field and order button, or nil if the bar
+// hasn't shown them.
+@property(nonatomic, readonly) iTermTabBarSearchController *tabBarSearchController;
 
 // Updates the window when screen parameters (number of screens, resolutions,
 // etc.) change.

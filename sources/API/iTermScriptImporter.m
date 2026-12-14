@@ -40,7 +40,7 @@ static NSString *const iTermInstallStagingPrefix = @".installing-";
               callbackQueue:(dispatch_queue_t)callbackQueue
                     avoidUI:(BOOL)avoidUI
                  completion:(void (^)(NSString *errorMessage, BOOL quiet, NSURL *location))completion {
-    RLog(@"dowloadedURL=%@ userInitiated=%@", downloadedURL, @(userInitiated));
+    RLog(@"dowloadedURL=%@ userInitiated=%@", RLogRedact(downloadedURL, @"[url]"), @(userInitiated));
     static dispatch_queue_t queue;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -441,7 +441,7 @@ static NSString *const iTermInstallStagingPrefix = @".installing-";
     NSString *backupPath = [scriptsPath stringByAppendingPathComponent:backupName];
     NSError *error = nil;
     if (![fileManager moveItemAtPath:path toPath:backupPath error:&error]) {
-        RLog(@"Could not move aside %@ to %@: %@", path, backupPath, error);
+        RLog(@"Could not move aside %@ to %@: %@", RLogRedact(path, @"[path]"), RLogRedact(backupPath, @"[path]"), error);
         return nil;
     }
     return backupPath;
@@ -454,7 +454,7 @@ static NSString *const iTermInstallStagingPrefix = @".installing-";
     [fileManager removeItemAtPath:targetPath error:nil];
     NSError *error = nil;
     if (![fileManager moveItemAtPath:backupPath toPath:targetPath error:&error]) {
-        RLog(@"Could not restore %@ from %@: %@", targetPath, backupPath, error);
+        RLog(@"Could not restore %@ from %@: %@", RLogRedact(targetPath, @"[path]"), RLogRedact(backupPath, @"[path]"), error);
     }
 }
 
@@ -473,7 +473,7 @@ static NSString *const iTermInstallStagingPrefix = @".installing-";
         if ([entry hasPrefix:iTermInstallStagingPrefix]) {
             // An orphaned atomic-install staging dir; a completed install renames it away.
             NSString *stagingPath = [scriptsPath stringByAppendingPathComponent:entry];
-            RLog(@"Removing orphaned install staging dir %@", stagingPath);
+            RLog(@"Removing orphaned install staging dir %@", RLogRedact(stagingPath, @"[path]"));
             [fileManager removeItemAtPath:stagingPath error:nil];
             continue;
         }
@@ -505,10 +505,10 @@ static NSString *const iTermInstallStagingPrefix = @".installing-";
         const BOOL targetIsRealItem = (attributes != nil &&
                                        ![attributes.fileType isEqualToString:NSFileTypeSymbolicLink]);
         if (targetIsRealItem) {
-            RLog(@"Removing leaked replace-backup %@ (target %@ present)", backupPath, name);
+            RLog(@"Removing leaked replace-backup %@ (target %@ present)", RLogRedact(backupPath, @"[path]"), RLogRedact(name, @"[name]"));
             [fileManager removeItemAtPath:backupPath error:nil];
         } else {
-            RLog(@"Restoring replace-backup %@ to %@ after interrupted import", backupPath, name);
+            RLog(@"Restoring replace-backup %@ to %@ after interrupted import", RLogRedact(backupPath, @"[path]"), RLogRedact(name, @"[name]"));
             [self restoreReplacedScriptToPath:targetPath fromBackup:backupPath];
         }
     }

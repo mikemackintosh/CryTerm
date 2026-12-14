@@ -31,6 +31,8 @@
 #define VT100CHARATTR_POSITIVE          27
 #define VT100CHARATTR_VISIBLE           28
 #define VT100CHARATTR_NOT_STRIKETHROUGH 29
+#define VT100CHARATTR_OVERLINE          53
+#define VT100CHARATTR_NOT_OVERLINE      55
 
 typedef enum {
     COLORCODE_BLACK = 0,
@@ -98,6 +100,9 @@ typedef struct {
     BOOL hasUnderlineColor;
     VT100TerminalColorValue underlineColor;
 
+    // Stored in the external attribute.
+    BOOL overline;
+
     // Dual-mode color extension. When hasDualModeFg is set, the fg fields above
     // hold the light-mode color (universal fallback) and the dark-mode variant
     // is in fgDark*. Same shape for bg.
@@ -143,6 +148,13 @@ VT100GraphicRendition VT100GraphicRenditionFromCharacter(const screen_char_t *c,
 // the rendition's bg dual variants in that case (and vice-versa for Bg).
 iTermDualModeColor VT100GraphicRenditionDualModeFg(const VT100GraphicRendition *r);
 iTermDualModeColor VT100GraphicRenditionDualModeBg(const VT100GraphicRendition *r);
+
+// The external attribute that cells filled with the current background (by
+// erasing, scrolling, inserting, etc.) must carry so their ColorModeExternal
+// colors resolve. Holds only the unreversed dual-mode colors, never a URL or
+// other per-character attribute. Nil when the rendition has no dual-mode
+// colors, which is the normal case.
+iTermExternalAttribute *VT100GraphicRenditionEraseExternalAttribute(const VT100GraphicRendition *r);
 
 // Updates the foreground attributes of c
 void VT100GraphicRenditionUpdateForeground(const VT100GraphicRendition *rendition, BOOL applyReverse, BOOL protectedMode, screen_char_t *c);

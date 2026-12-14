@@ -363,6 +363,12 @@ extern NSString *const kPreferenceKeyLanguageAgnosticKeyBindings;
 
 // Pointer
 extern NSString *const kPreferenceKeyCmdClickOpensURLs;
+extern NSString *const kPreferenceKeyQuickLookUsesBrowserEngine;  // BOOL
+extern NSString *const kPreferenceKeyQuickLookHoverMode;  // iTermQuickLookHoverMode (int)
+extern NSString *const kPreferenceKeyQuickLookHoverDelay;  // double, seconds
+extern NSString *const kPreferenceKeyQuickLookHoverAutoCloseDelay;  // double, seconds
+extern NSString *const kPreferenceKeyQuickLookHoverDomainAllowlist;  // array of strings, one domain each
+extern NSString *const kPreferenceKeyQuickLookHoverIncludesPlainTextURLs;  // BOOL: hover also previews URLs that aren't OSC 8 hyperlinks
 extern NSString *const kPreferenceKeyControlLeftClickBypassesContextMenu;
 extern NSString *const kPreferenceKeyRightClickClickBypassesContextMenu;
 extern NSString *const kPreferenceKeyOptionClickMovesCursor;
@@ -439,6 +445,9 @@ extern NSString *const iTermDefaultAIPrompt;
 // Last app version launched, if any.
 + (NSString *)appVersionBeforeThisLaunch;
 + (NSSet<NSString *> *)allAppVersionsUsedOnThisMachine;
+
+// Every global setting's key and its default value.
++ (NSDictionary<NSString *, id> *)defaultValueMap;
 
 + (void)setObject:(id)object forKey:(NSString *)key;
 + (NSObject *)objectForKey:(NSString *)key;

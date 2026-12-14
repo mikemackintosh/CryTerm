@@ -75,6 +75,9 @@ protocol iTermBrowserManagerDelegate: AnyObject, iTermBrowserFindManagerDelegate
     func browserManagerBroadcastWebViews(_ browserManager: iTermBrowserManager) -> [iTermBrowserWebView]
     func browserManager<T>(_ browserManager: iTermBrowserManager, announce: BrowserAnnouncement<T>) async -> T?
     func browserManager(_ browserManager: iTermBrowserManager, handleKeyDown event: NSEvent) -> Bool
+    // The stable ID of the session that shows this browser, or nil if there
+    // is none.
+    func browserManagerSessionStableID(_ browserManager: iTermBrowserManager) -> String?
 }
 
 @objc(iTermBrowserManager)
@@ -95,7 +98,7 @@ class iTermBrowserManager: NSObject, WKURLSchemeHandler, WKScriptMessageHandler 
     private(set) var favicon: NSImage?
     private var _findManager = iTermBrowserFindManager.create()
     private var adblockManager: iTermBrowserAdblockManager?
-    private var notificationHandler: iTermBrowserNotificationHandler?
+    private(set) var notificationHandler: iTermBrowserNotificationHandler?
     private var hoverLinkHandler = iTermBrowserHoverLinkHandler()
     private(set) var copyModeHandler = iTermBrowserCopyModeHandler.create()
     let passwordWriter = iTermBrowserPasswordWriter()
@@ -138,19 +141,23 @@ class iTermBrowserManager: NSObject, WKURLSchemeHandler, WKScriptMessageHandler 
         Bundle(path: "/Applications/Safari.app")?.infoDictionary?["CFBundleShortVersionString"] as? String
     }()
 
+    // `profileObserver` serves the settings of this web view, such as its zoom and triggers.
+    // `sharedStateProfileObserver` and `profileMutator` are given to the browser user state,
+    // which every session of the same user shares; it keeps the ones it was created with.
     init(user: iTermBrowserUser,
          configuration: WKWebViewConfiguration?,
          sessionGuid: String,
          historyController: iTermBrowserHistoryController,
          navigationState: iTermBrowserNavigationState,
-         profileObserver: iTermProfilePreferenceObserver,
+         profileObserver: any iTermBrowserProfileObserving,
+         sharedStateProfileObserver: iTermProfilePreferenceObserver,
          profileMutator: iTermProfilePreferenceMutator,
          pointerController: PointerController) {
         self.user = user
         self.userState = iTermBrowserUserState.instance(
             for: user,
             configuration: iTermBrowserUserState.Configuration(user: user),
-            profileObserver: profileObserver,
+            profileObserver: sharedStateProfileObserver,
             profileMutator: profileMutator)
         self.sessionGuid = sessionGuid
         self.historyController = historyController
@@ -211,8 +218,7 @@ class iTermBrowserManager: NSObject, WKURLSchemeHandler, WKScriptMessageHandler 
         if !inheritedFromOpener {
             switch user {
             case .regular(id: let userID):
-                if #available(macOS 14, *) {
-                    let profileStore = WKWebsiteDataStore(forIdentifier: userID)
+                if let profileStore = iTermBrowserEngineDefaults.websiteDataStore(forUserID: userID) {
                     configuration.websiteDataStore = profileStore
                 }
             case .devNull:
@@ -220,7 +226,7 @@ class iTermBrowserManager: NSObject, WKURLSchemeHandler, WKScriptMessageHandler 
             }
 
             // Configure proxy if enabled
-            applyProxyConfiguration(to: configuration.websiteDataStore)
+            iTermBrowserEngineDefaults.applyProxyConfiguration(to: configuration.websiteDataStore)
         }
 
         var logErrors = ""
@@ -438,7 +444,7 @@ class iTermBrowserManager: NSObject, WKURLSchemeHandler, WKScriptMessageHandler 
     }
 
     private func setupWebView(configuration preferredConfiguration: WKWebViewConfiguration?,
-                              profileObserver: iTermProfilePreferenceObserver,
+                              profileObserver: any iTermBrowserProfileObserving,
                               pointerController: PointerController) {
         // Setup adblocking. This has to be done early because it's needed when applying the proxy configuration.
         setupAdblocking()
@@ -479,16 +485,7 @@ class iTermBrowserManager: NSObject, WKURLSchemeHandler, WKScriptMessageHandler 
         webView = iTermBrowserWebView(frame: .zero,
                                       configuration: configuration,
                                       pointerController: pointerController)
-        if let safariBundle = Bundle(path: "/Applications/Safari.app"),
-           let safariVersion = safariBundle.infoDictionary?["CFBundleShortVersionString"] as? String {
-            webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
-            "AppleWebKit/605.1.15 (KHTML, like Gecko) " +
-            "Version/\(safariVersion) Safari/605.1.15"
-        } else {
-            webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
-            "AppleWebKit/605.1.15 (KHTML, like Gecko) " +
-            "Version/16.4 Safari/605.1.15"
-        }
+        webView.customUserAgent = iTermBrowserEngineDefaults.safariUserAgent()
 
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -571,7 +568,7 @@ class iTermBrowserManager: NSObject, WKURLSchemeHandler, WKScriptMessageHandler 
         let containsOrigin = await checkWebViewContainsOrigin(origin)
         
         if containsOrigin {
-            RLog("Reloading browser session \(sessionGuid) due to revoked permission for origin: \(origin)")
+            RLog("Reloading browser session \(sessionGuid) due to revoked permission for origin: \(redacted: origin)")
             reload()
         }
     }
@@ -667,6 +664,19 @@ class iTermBrowserManager: NSObject, WKURLSchemeHandler, WKScriptMessageHandler 
         return currentMainFrameHTTPMethod
     }
     
+    // Tells the page that the user clicked a notification that the page posted.
+    func webNotificationWasClicked(id notificationID: String) {
+        notificationHandler?.notificationWasClicked(id: notificationID, webView: webView)
+    }
+
+    // Forgets which frames posted the page's notifications and removes those
+    // notifications from Notification Center, because the web view and all
+    // its frames are about to go away.
+    func webViewWillBeTornDown() {
+        notificationHandler?.forgetPostingFrames()
+        iTermBrowserGeolocationHandler.instance(for: user)?.forgetOperations(for: webView)
+    }
+
     func loadURL(_ urlString: String) {
         guard let url = normalizeURL(urlString) else {
             // TODO: Handle invalid URL
@@ -1108,7 +1118,7 @@ extension iTermBrowserManager {
 #if ITERM_DEBUG
                     NSFuckingLog("%@", "Javascript Console: \(logMessage)")
 #else
-                    XLog("Javascript Console: \(logMessage)")
+                    DLog("Javascript Console: \(logMessage)")
 #endif
                     let id = "#\(identifier)"
                     iTermScriptHistory.sharedInstance().addBrowserLoggingEntryIfNeeded(id)
@@ -1123,7 +1133,9 @@ extension iTermBrowserManager {
             graphDiscovery.handleMessage(webView: webView, message: message)
 
         case iTermBrowserNotificationHandler.messageHandlerName:
-            notificationHandler?.handleMessage(webView: webView, message: message)
+            notificationHandler?.handleMessage(webView: webView,
+                                               message: message,
+                                               sessionStableID: delegate?.browserManagerSessionStableID(self))
 
         case iTermBrowserGeolocationHandler.messageHandlerName:
             iTermBrowserGeolocationHandler.instance(for: user)?.handleMessage(webView: webView, message: message)
@@ -1296,6 +1308,20 @@ extension iTermBrowserManager: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         basicAuth.didCommit(navigation)
 
+        // The old page's frames are gone, so nothing can handle a click on
+        // the notifications it posted. Forget which frames posted them and
+        // remove them from Notification Center.
+        notificationHandler?.forgetPostingFrames()
+
+        // The old page's scripts are gone too, so forget its location
+        // requests and watches.
+        iTermBrowserGeolocationHandler.instance(for: user)?.forgetOperations(for: self.webView)
+
+        // Until the new document's scripts report that they installed
+        // themselves, make no unasked call into the main frame.
+        notificationHandler?.forgetMainFrameScript()
+        iTermBrowserGeolocationHandler.instance(for: user)?.forgetMainFrameScript(for: self.webView)
+
         // URL is now committed, update UI
         notifyDelegateOfUpdates()
         
@@ -1339,13 +1365,18 @@ extension iTermBrowserManager: WKNavigationDelegate {
             delegate?.browserManager(self, didUpdateBackgroundColor: color)
         }
 
-        // Update permission states for geolocation
+        // Update permission states for geolocation and notifications
         if let url = webView.url {
             let originString = iTermBrowserPermissionManager.normalizeOrigin(from: url)
             Task {
                 await iTermBrowserGeolocationHandler.instance(for: user)?.updatePermissionState(
                     for: originString,
                     webView: self.webView)
+            }
+            if let notificationHandler {
+                Task {
+                    await notificationHandler.updatePermissionState(for: originString, webView: self.webView)
+                }
             }
         }
 
@@ -1648,28 +1679,14 @@ extension iTermBrowserManager: WKUIDelegate {
     }
     
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
-        // Handle JavaScript alerts
-        let warning = iTermWarning()
-        warning.heading = String(localized: "BrowserManager.WebPageAlert", defaultValue: "Web Page Alert", comment: "Title for a JavaScript alert dialog")
-        warning.title = message
-        warning.actionLabels = [iTermLocalizedOK()]
-        warning.warningType = .kiTermWarningTypePersistent
-        warning.runModal()
+        iTermWebPageDialogs.showAlert(message: message)
         completionHandler()
     }
-    
+
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
-        // Handle JavaScript confirmations
-        let warning = iTermWarning()
-        warning.heading = String(localized: "BrowserManager.WebPageConfirmation", defaultValue: "Web Page Confirmation", comment: "Title for a JavaScript confirmation dialog")
-        warning.title = message
-        warning.actionLabels = [iTermLocalizedOK(), iTermLocalizedCancel()]
-        warning.cancelLabel = iTermLocalizedCancel()
-        warning.warningType = .kiTermWarningTypePersistent
-        let selection = warning.runModal()
-        completionHandler(selection == .kiTermWarningSelection0)
+        completionHandler(iTermWebPageDialogs.confirm(message: message))
     }
-    
+
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
         // Handle file input elements (e.g., <input type="file">)
         guard let window = webView.window else {
@@ -1896,26 +1913,7 @@ extension iTermBrowserManager {
     }
     
     func updateProxyConfiguration() {
-        applyProxyConfiguration(to: webView.configuration.websiteDataStore)
-    }
-
-    private func applyProxyConfiguration(to dataStore: WKWebsiteDataStore) {
-        guard #available(macOS 14.0, *) else {
-            return
-        }
-
-        if iTermAdvancedSettingsModel.browserProxyEnabled() {
-            let proxyHost = iTermAdvancedSettingsModel.browserProxyHost() ?? "127.0.0.1"
-            let proxyPort = iTermAdvancedSettingsModel.browserProxyPort()
-
-            let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(proxyHost), port: NWEndpoint.Port(integerLiteral: UInt16(proxyPort)))
-            let proxyConfig = ProxyConfiguration(httpCONNECTProxy: endpoint)
-            dataStore.proxyConfigurations = [proxyConfig]
-            RLog("Configured browser proxy: \(proxyHost):\(proxyPort)")
-        } else {
-            RLog("Proxy disabled")
-            dataStore.proxyConfigurations = []
-        }
+        iTermBrowserEngineDefaults.applyProxyConfiguration(to: webView.configuration.websiteDataStore)
     }
 }
 
@@ -2058,18 +2056,6 @@ extension iTermBrowserManager: iTermBrowserAutofillHandlerDelegate {
             }
         }
     }
-
-#if DEBUG
-    func debugAutofillFields() {
-        guard let webView = webView else { return }
-        let js = "if (window.debugAutofillFields) { window.debugAutofillFields(); }"
-        webView.safelyEvaluateJavaScript(js) { result, error in
-            if let error = error {
-                NSLog("Debug autofill fields error: \(error)")
-            }
-        }
-    }
-#endif
 
     private func updateFavicon() {
         Task {

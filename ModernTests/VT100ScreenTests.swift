@@ -2424,7 +2424,7 @@ class FakeSession: NSObject, VT100ScreenDelegate {
         return 0
     }
     
-    func screenSSHLocation() -> String {
+    func screenSSHLocation() -> String? {
         return "localhost"
     }
     
@@ -2476,7 +2476,10 @@ class FakeSession: NSObject, VT100ScreenDelegate {
 
     }
 
-    func screenDidClearFromAbsoluteLine(toEnd absY: Int64) {
+    func screenDidClearFromAbsoluteLine(toEnd absY: Int64,
+                                        keepingAbsLinesFrom keptFrom: Int64,
+                                        through keptThrough: Int64,
+                                        movedUpBy: Int64) {
 
     }
 
@@ -2550,7 +2553,10 @@ class FakeSession: NSObject, VT100ScreenDelegate {
     
     // Like PTYSession. Without this, the screen keeps reading the mutable state through the
     // sanitizing adapter after the first join, racing the mutation queue.
-    func screenRestore(_ state: VT100ScreenState) {
+    func screenRestore(_ state: VT100ScreenState?) {
+        guard let state else {
+            return
+        }
         screen?.restore(state)
     }
     
@@ -3015,7 +3021,7 @@ class FakeSession: NSObject, VT100ScreenDelegate {
 
     }
     
-    func screenSelection() -> iTermSelection {
+    func screenSelection() -> iTermSelection? {
         selection
     }
     
@@ -3069,6 +3075,10 @@ class FakeSession: NSObject, VT100ScreenDelegate {
     }
     
     func screenRevealComposer(withPrompt prompt: [ScreenCharArray]) {
+
+    }
+
+    func screenRevealComposer(forRedrawnPrompt prompt: [ScreenCharArray]) {
 
     }
     

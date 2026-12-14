@@ -11,7 +11,6 @@
 #import "iTerm2SharedARC-Swift.h"
 #import "iTermAdvancedSettingsModel.h"
 #import "iTermEncoderAdapter.h"
-#import "iTermCapturedOutputMark.h"
 #import "iTermColorMap.h"
 #import "iTermExternalAttributeIndex.h"
 #import "iTermGCD.h"
@@ -54,6 +53,55 @@ int kVT100ScreenMinRows = 2;
 const NSInteger VT100ScreenBigFileDownloadThreshold = 1024 * 1024 * 1024;
 
 
+#if BETA
+// A tree's generation promises that what it encodes is unchanged. Objects that track their own
+// generations give a cheap way to catch a change that bypassed the tree.
+typedef struct {
+    NSInteger treeGeneration;
+    NSUInteger count;
+    NSInteger maximumObjectGeneration;
+    NSUInteger reuses;
+} VT100ScreenIntervalTreeSaveAudit;
+
+static void VT100ScreenIntervalTreeFingerprint(id<IntervalTreeReading> tree,
+                                               NSUInteger *countOut,
+                                               NSInteger *maximumObjectGenerationOut) {
+    NSArray<id<IntervalTreeImmutableObject>> *objects = tree.allObjects;
+    NSInteger maximum = 0;
+    for (id<IntervalTreeImmutableObject> object in objects) {
+        if ([object respondsToSelector:@selector(generation)]) {
+            maximum = MAX(maximum, [(id)object generation]);
+        }
+    }
+    *countOut = objects.count;
+    *maximumObjectGenerationOut = maximum;
+}
+
+// Call after encoding `tree`. Walking the tree costs as much as encoding it, so a reused tree is
+// checked only on some saves.
+static void VT100ScreenAuditIntervalTreeSave(id<IntervalTreeReading> tree,
+                                             NSString *name,
+                                             VT100ScreenIntervalTreeSaveAudit *audit) {
+    const NSInteger treeGeneration = tree.generation;
+    if (treeGeneration != audit->treeGeneration) {
+        audit->treeGeneration = treeGeneration;
+        audit->reuses = 0;
+        VT100ScreenIntervalTreeFingerprint(tree, &audit->count, &audit->maximumObjectGeneration);
+        return;
+    }
+    audit->reuses += 1;
+    if (audit->reuses % 16 != 0) {
+        return;
+    }
+    NSUInteger count = 0;
+    NSInteger maximumObjectGeneration = 0;
+    VT100ScreenIntervalTreeFingerprint(tree, &count, &maximumObjectGeneration);
+    ITBetaAssert(count == audit->count && maximumObjectGeneration == audit->maximumObjectGeneration,
+                 @"%@ changed without a new generation: count %@ -> %@, max object generation %@ -> %@",
+                 name, @(audit->count), @(count), @(audit->maximumObjectGeneration), @(maximumObjectGeneration));
+}
+#endif
+
 @implementation VT100Screen {
     // Read on the main thread, added to on the read thread.
     _Atomic(long long) _bytesReceived;
@@ -71,6 +119,13 @@ const NSInteger VT100ScreenBigFileDownloadThreshold = 1024 * 1024 * 1024;
 
     // Automatically tells objects when a sync is going to happen so they can break any dependencies on the current state.
     iTermSyncDistributor *_syncDistributor;
+
+    // The offset the main interval tree was last encoded with. Saved intervals depend on it.
+    long long _lastIntervalTreeEncodingOffset;
+#if BETA
+    VT100ScreenIntervalTreeSaveAudit _intervalTreeSaveAudit;
+    VT100ScreenIntervalTreeSaveAudit _savedIntervalTreeSaveAudit;
+#endif
 }
 
 @synthesize dvr = dvr_;
@@ -90,6 +145,7 @@ const NSInteger VT100ScreenBigFileDownloadThreshold = 1024 * 1024 * 1024;
     if (self) {
         _mutableState = queue ? [[VT100ScreenMutableState alloc] initWithSideEffectPerformer:self queue:queue ownsQueue:ownsQueue]
                               : [[VT100ScreenMutableState alloc] initWithSideEffectPerformer:self];
+        _lastIntervalTreeEncodingOffset = LLONG_MIN;
         if (_mutableState.ownsQueue) {
             // Sessions on the shared queue keep sending updates with their own timers.
             __weak __typeof(self) weakSelf = self;
@@ -803,6 +859,21 @@ additionalWordCharacters:(NSString *)additionalWordCharacters
     }];
 }
 
+- (void)setState:(BOOL)state
+ofCapturedOutput:(id<CapturedOutputReading>)capturedOutput
+          inMark:(id<VT100ScreenMarkReading>)mark {
+    id<VT100ScreenMarkReading> progenitor = (id<VT100ScreenMarkReading>)[(iTermMark *)mark progenitor];
+    if (!progenitor) {
+        return;
+    }
+    // Optimistically set the main-thread copy so the UI updates now. The mutation sets it again
+    // when it replays.
+    ((CapturedOutput *)capturedOutput).state = state;
+    [self mutateAsynchronously:^(VT100Terminal *terminal, VT100ScreenMutableState *mutableState, id<VT100ScreenDelegate> delegate) {
+        [mutableState setState:state ofCapturedOutput:capturedOutput inMark:progenitor];
+    }];
+}
+
 - (void)setStringValueOfAnnotation:(id<PTYAnnotationReading>)annotation to:(NSString *)stringValue {
     id<PTYAnnotationReading> progenitor = annotation.progenitor;
     if (!progenitor) {
@@ -910,6 +981,10 @@ additionalWordCharacters:(NSString *)additionalWordCharacters
 
 - (NSArray<iTermKittyImageDraw *> *)kittyImageDraws {
     return [_state kittyImageDraws];
+}
+
+- (iTermKittyLineSet *)kittyPlaceholderLinesOfHiddenScreen {
+    return [_state kittyPlaceholderLinesOfHiddenScreen];
 }
 
 - (NSInteger)numberOfCellsUsedInRange:(VT100GridRange)range {
@@ -1284,14 +1359,14 @@ additionalWordCharacters:(NSString *)additionalWordCharacters
 
 - (id<VT100ScreenMarkReading>)screenMarkAtOrBeforeAbsLine:(long long)absLine {
     Interval *interval = [_state intervalForGridAbsCoordRange:VT100GridAbsCoordRangeMake(0, absLine, 0, absLine)];
-    return (id<VT100ScreenMarkReading>)[[_state.markCache findAtOrBeforeLocation:interval.location] objectPassingTest:^BOOL(id<iTermMark> element, NSUInteger index, BOOL *stop) {
+    return (id<VT100ScreenMarkReading>)[[_state.markCache findAtOrBeforeLocation:interval.location] it_objectPassingTest:^BOOL(id<iTermMark> element, NSUInteger index, BOOL *stop) {
         return [element isKindOfClass:[VT100ScreenMark class]];
     }];
 }
 
 - (id<VT100ScreenMarkReading>)screenMarkBeforeAbsLine:(long long)absLine {
     Interval *interval = [_state intervalForGridAbsCoordRange:VT100GridAbsCoordRangeMake(0, absLine, 0, absLine)];
-    return (id<VT100ScreenMarkReading>)[[_state.markCache findBeforeLocation:interval.location] objectPassingTest:^BOOL(id<iTermMark> element, NSUInteger index, BOOL *stop) {
+    return (id<VT100ScreenMarkReading>)[[_state.markCache findBeforeLocation:interval.location] it_objectPassingTest:^BOOL(id<iTermMark> element, NSUInteger index, BOOL *stop) {
         return [element isKindOfClass:[VT100ScreenMark class]];
     }];
 }
@@ -1600,6 +1675,9 @@ additionalWordCharacters:(NSString *)additionalWordCharacters
             if (linesDroppedOut) {
                 *linesDroppedOut = linesDroppedForBrevity;
             }
+            // Positions are saved relative to the first saved line, as the interval tree's are.
+            [mutableState encodeKittyGraphicsWithEncoder:encoder
+                                              lineOffset:linesDroppedForBrevity + _state.cumulativeScrollbackOverflow];
         } else {
             long long intervalOffset = 0;
             const int linesDroppedForBrevity = [self numberOfLinesDroppedWhenEncodingLegacyFormatWithEncoder:encoder
@@ -1610,8 +1688,16 @@ additionalWordCharacters:(NSString *)additionalWordCharacters
             }
         }
 
-        // Encode interval tree using graph encoding for efficient delta encoding
-        id<IntervalTreeReading> intervalTree = _state.intervalTree;
+        // Encode the mutation thread's interval trees. Each one's generation covers everything that
+        // changes its encoding, which lets a save reuse an unchanged tree's record without visiting
+        // its objects. Their objects change only while threads are joined, as they are now.
+        IntervalTree *intervalTree = mutableState.mutableIntervalTree;
+        IntervalTree *savedIntervalTree = mutableState.mutableSavedIntervalTree;
+        if (capturedIntervalOffset != _lastIntervalTreeEncodingOffset) {
+            // Saved intervals are relative to this offset, so the tree's encoding changed.
+            _lastIntervalTreeEncodingOffset = capturedIntervalOffset;
+            [intervalTree noteContentsChanged];
+        }
 
         [encoder encodeDictionaryWithKey:kScreenStateKey
                               generation:iTermGenerationAlwaysEncode
@@ -1623,7 +1709,6 @@ additionalWordCharacters:(NSString *)additionalWordCharacters
                                                   @([_state.charsetUsesLineDrawingMode containsObject:@1]),
                                                   @([_state.charsetUsesLineDrawingMode containsObject:@2]),
                                                   @([_state.charsetUsesLineDrawingMode containsObject:@3]) ],
-               kScreenStateNonCurrentGridKey: [self contentsOfNonCurrentGrid] ?: @{},
                kScreenStateCurrentGridIsPrimaryKey: @(_state.primaryGrid == _state.currentGrid),
                kScreenStateCommandStartXKey: @(_state.commandStartCoord.x),
                kScreenStateCommandStartYKey: @(_state.commandStartCoord.y),
@@ -1650,42 +1735,29 @@ additionalWordCharacters:(NSString *)additionalWordCharacters
 
             // Encode interval trees using graph encoding for efficient delta encoding of large marks
             [encoder encodeDictionaryWithKey:kScreenStateIntervalTreeKey
-                                  generation:iTermGenerationAlwaysEncode
+                                  generation:intervalTree.generation
                                        block:^BOOL(id<iTermEncoderAdapter> subencoder) {
                 [intervalTree encodeWithEncoder:subencoder offset:capturedIntervalOffset];
                 return YES;
             }];
-            id<IntervalTreeReading> savedIntervalTree = _state.savedIntervalTree;
-            if (savedIntervalTree.allObjects.count > 0) {
+#if BETA
+            VT100ScreenAuditIntervalTreeSave(intervalTree, @"Interval tree", &_intervalTreeSaveAudit);
+#endif
+            if (savedIntervalTree.count > 0) {
                 [encoder encodeDictionaryWithKey:kScreenStateSavedIntervalTreeKey
-                                      generation:iTermGenerationAlwaysEncode
+                                      generation:savedIntervalTree.generation
                                            block:^BOOL(id<iTermEncoderAdapter> subencoder) {
                     [savedIntervalTree encodeWithEncoder:subencoder offset:0];
                     return YES;
                 }];
+#if BETA
+                VT100ScreenAuditIntervalTreeSave(savedIntervalTree, @"Saved interval tree", &_savedIntervalTreeSaveAudit);
+#endif
             }
             return YES;
         }];
     }];
     return YES;
-}
-
-// Deprecated - old format
-- (NSDictionary *)contentsOfNonCurrentGrid {
-    LineBuffer *temp = [[[LineBuffer alloc] initWithBlockSize:4096] autorelease];
-    VT100Grid *grid;
-    if (_state.currentGrid == _state.primaryGrid) {
-        grid = _state.altGrid;
-    } else {
-        grid = _state.primaryGrid;
-    }
-    if (!grid) {
-        return @{};
-    }
-    [grid appendLines:grid.size.height toLineBuffer:temp];
-    iTermMutableDictionaryEncoderAdapter *encoder = [[[iTermMutableDictionaryEncoderAdapter alloc] init] autorelease];
-    [temp encode:encoder maxLines:10000];
-    return encoder.mutableDictionary;
 }
 
 - (id<iTermTemporaryDoubleBufferedGridControllerReading>)temporaryDoubleBuffer {
@@ -1816,7 +1888,9 @@ additionalWordCharacters:(NSString *)additionalWordCharacters
         [_mutableState.primaryGrid markAllCharsDirty:YES updateTimestamps:NO];
         [_mutableState.altGrid markAllCharsDirty:YES updateTimestamps:NO];
     }
-    [_state mergeFrom:_mutableState];
+    if ([_state mergeFrom:_mutableState]) {
+        _syncedContentChangeCount += 1;
+    }
 
     // This is important during resizing since the search buffer has to be kept in lockstep with the readonly line buffer.
     [self updateSearchBuffer:YES];
@@ -1835,6 +1909,20 @@ additionalWordCharacters:(NSString *)additionalWordCharacters
                            checkTriggers:(VT100ScreenTriggerCheckType)checkTriggers
                            resetOverflow:(BOOL)resetOverflow
                             mutableState:(VT100ScreenMutableState *)mutableState {
+    return [self synchronizeWithConfig:sourceConfig
+                                expect:maybeExpect
+                         checkTriggers:checkTriggers
+                         resetOverflow:resetOverflow
+                          mutableState:mutableState
+                   afterApplyingConfig:nil];
+}
+
+- (VT100SyncResult)synchronizeWithConfig:(VT100MutableScreenConfiguration *)sourceConfig
+                                  expect:(iTermExpect *)maybeExpect
+                           checkTriggers:(VT100ScreenTriggerCheckType)checkTriggers
+                           resetOverflow:(BOOL)resetOverflow
+                            mutableState:(VT100ScreenMutableState *)mutableState
+                     afterApplyingConfig:(void (^ NS_NOESCAPE)(VT100ScreenMutableState *mutableState))afterConfig {
     if (_sharedStateCount > 0) {
         DLog(@"Short-circuiting sync because there is shared state between threads.\n%@", [NSThread callStackSymbols]);
         return (VT100SyncResult) {
@@ -1874,6 +1962,9 @@ additionalWordCharacters:(NSString *)additionalWordCharacters
         DLog(@"update expect");
         [mutableState updateExpectFrom:maybeExpect];
     }
+    if (afterConfig) {
+        afterConfig(mutableState);
+    }
     const int overflow = [mutableState scrollbackOverflow];
     if (resetOverflow) {
         [mutableState resetScrollbackOverflow];
@@ -1882,7 +1973,9 @@ additionalWordCharacters:(NSString *)additionalWordCharacters
     if (_state) {
         DLog(@"%@: merge state", self);
         const BOOL mutableStateLineBufferWasDirty = mutableState.linebuffer.dirty;
-        [_state mergeFrom:mutableState];
+        if ([_state mergeFrom:mutableState]) {
+            _syncedContentChangeCount += 1;
+        }
         mutableState.namedMarksDirty = NO;
 
         [self updateSearchBuffer:mutableStateLineBufferWasDirty];
@@ -1890,6 +1983,7 @@ additionalWordCharacters:(NSString *)additionalWordCharacters
         DLog(@"copy state");
         [_state autorelease];
         _state = [mutableState copy];
+        _syncedContentChangeCount += 1;
 
         [_searchBuffer release];
         _searchBuffer = nil;
@@ -1974,6 +2068,10 @@ additionalWordCharacters:(NSString *)additionalWordCharacters
 
 - (void)threadedNotifyWhenTokenCapacityAvailableOnQueue:(dispatch_queue_t)queue block:(void (^)(void))block {
     [_mutableState.tokenExecutor notifyWhenTokenCapacityAvailableOnQueue:queue block:block];
+}
+
+- (void)threadedLogTokenStallAfter:(NSTimeInterval)seconds {
+    [_mutableState.tokenExecutor logStallAfter:seconds];
 }
 
 - (long long)lastPromptLine {
@@ -2194,6 +2292,14 @@ additionalWordCharacters:(NSString *)additionalWordCharacters
 
 - (VT100GridCoordRange)extendedCommandRange {
     return _state.extendedCommandRange;
+}
+
+- (void)dropStaleExcludedSubrangesOfLastPromptMark {
+    [self performBlockWithJoinedThreads:^(VT100Terminal *terminal,
+                                          VT100ScreenMutableState *mutableState,
+                                          id<VT100ScreenDelegate> delegate) {
+        [mutableState dropStaleExcludedSubrangesOfLastPromptMark];
+    }];
 }
 
 - (id<VT100ScreenConfiguration>)config {

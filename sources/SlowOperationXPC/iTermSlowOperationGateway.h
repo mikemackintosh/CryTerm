@@ -21,7 +21,12 @@ NS_ASSUME_NONNULL_BEGIN
 
 // If this is true then it's much more likely to succeed, but no guarantees as this thing has
 // inherent race conditiosn.
-@property (nonatomic, readonly) BOOL ready;
+// The property is atomic because it is written on threads other than the
+// ones that read it: the XPC handshake's reply sets it on a queue of the
+// connection, a lost connection clears it on the main queue, and request
+// methods read it on whatever thread calls them. Setting it publishes no
+// other state, so a reader needs no ordering beyond an atomic load.
+@property (atomic, readonly) BOOL ready;
 
 // Monotonic source of request IDs.
 @property (nonatomic, readonly) int nextReqid;
@@ -29,6 +34,11 @@ NS_ASSUME_NONNULL_BEGIN
 + (instancetype)sharedInstance;
 
 - (instancetype)init NS_UNAVAILABLE;
+
+// Tests only. Makes a gateway with no connection to the service (requests go nowhere and get no
+// reply) whose pending recent-branch callbacks are kept in `recentBranchFetchCallbacks`, so a test
+// can observe how that array is used.
+- (instancetype)initForTestingWithRecentBranchFetchCallbacks:(NSMutableArray *)recentBranchFetchCallbacks;
 
 // NOTE: the completion block won't be called if it times out.
 - (void)checkIfDirectoryExists:(NSString *)directory

@@ -417,8 +417,7 @@ NSString* CharArrayToString(unichar* charHaystack, int o)
     // LittleEndian seems to work on my x86, and BigEndian works under Rosetta
     // with a ppc-only binary. Oddly, testing for defined(LITTLE_ENDIAN) does
     // not produce the correct results under ppc+Rosetta.
-    int encoding;
-    encoding = NSUTF16LittleEndianStringEncoding;
+    const NSStringEncoding encoding = NSUTF16LittleEndianStringEncoding;
     return [[NSString alloc] initWithBytesNoCopy:charHaystack
                                           length:o * sizeof(unichar)
                                         encoding:encoding
@@ -615,6 +614,16 @@ void StringToScreenChars(NSString *s,
                 if (CFStringIsSurrogateHighCharacter([composedOrNonBmpChar characterAtIndex:kMaxParts - 1])) {
                     composedOrNonBmpChar = [composedOrNonBmpChar substringToIndex:kMaxParts - 1];
                 }
+            }
+            if (!spacingCombiningMark &&
+                aggressiveBaseCharacterDetection &&
+                iTermIsSpacingCombiningMark([composedOrNonBmpChar longCharacterAtIndex:0])) {
+                // enumerateComposedCharacters: starts a new cell at a spacing mark. The cell arrives
+                // here instead of in the lone-mark case above when the rest of its cluster comes
+                // with it (a nonspacing mark after it, as in हाँ) or when the mark is a surrogate
+                // pair (Brahmi U+11000, Kaithi U+110B0). Either way it must be flagged so its
+                // predecessor draws it.
+                spacingCombiningMark = YES;
             }
             SetComplexCharInScreenChar(buf + j, composedOrNonBmpChar, normalization, spacingCombiningMark);
             NSInteger next = 1;

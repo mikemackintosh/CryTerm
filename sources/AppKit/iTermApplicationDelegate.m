@@ -25,6 +25,7 @@
  **  Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
  */
 
+#import "iTermExpressionParser.h"
 #import "iTermApplicationDelegate.h"
 
 #import "AppearancePreferencesViewController.h"
@@ -42,9 +43,7 @@
 #import "NSFont+iTerm.h"
 #import "NSMenu+iTerm.h"
 #import "NSObject+iTerm.h"
-#import "NSResponder+iTerm.h"
 #import "NSStringITerm.h"
-#import "NSUserDefaults+iTerm.h"
 #import "NSView+RecursiveDescription.h"
 #import "NSView+iTerm.h"
 #import "NSWindow+iTerm.h"
@@ -58,20 +57,17 @@
 #import "PreferencePanel.h"
 #import "PseudoTerminal.h"
 #import "PseudoTerminalRestorer.h"
-#import "QLPreviewPanel+iTerm.h"
 #import "TmuxController.h"
 #import "TmuxControllerRegistry.h"
 #import "TmuxDashboardController.h"
 #import "ToastWindowController.h"
 #import "VT100Terminal.h"
 #import "iTerm2SharedARC-Swift.h"
-#import "iTermAPIConnectionIdentifierController.h"
 #import "iTermGraphDatabase.h"
 #import "iTermAPIHelper.h"
 #import "iTermAboutWindowController.h"
 #import "iTermAdvancedSettingsModel.h"
 #import "iTermAdvancedSettingsModel.h"
-#import "iTermAppHotKeyProvider.h"
 #import "iTermBuiltInFunctions.h"
 #import "iTermBuriedSessions.h"
 #import "iTermColorPresets.h"
@@ -79,13 +75,11 @@
 #import "iTermDependencyEditorWindowController.h"
 #import "iTermDisclosableView.h"
 #import "iTermFileDescriptorSocketPath.h"
-#import "iTermFontPanel.h"
 #import "iTermFullScreenWindowManager.h"
 #import "iTermGlobalScopeController.h"
 #import "iTermGlobalSearchWindowController.h"
 #import "iTermHotKeyController.h"
 #import "iTermHotKeyProfileBindingController.h"
-#import "iTermIntegerNumberFormatter.h"
 #import "iTermLSOF.h"
 #import "iTermLaunchExperienceController.h"
 #import "iTermLaunchServices.h"
@@ -121,7 +115,6 @@
 #import "iTermScriptsMenuController.h"
 #import "iTermSecureKeyboardEntryController.h"
 #import "SFSymbolEnum/SFSymbolEnum.h"
-#import "iTermServiceProvider.h"
 #import "iTermSessionFactory.h"
 #import "iTermSessionLauncher.h"
 #import "iTermSubpixelModelBuilder.h"
@@ -132,6 +125,7 @@
 #import "iTermURLStore.h"
 #import "iTermUntitledWindowStateMachine.h"
 #import "iTermUserDefaults.h"
+#import "iTermUserDefaultsObserver.h"
 #import "iTermWarning.h"
 #import "iTermWebSocketCookieJar.h"
 #import <Quartz/Quartz.h>
@@ -169,8 +163,6 @@ NSString *const iTermDownloadsMenuAXIdentifier = @"iTerm.DownloadsMenu";
 NSString *const iTermUploadsMenuAXIdentifier = @"iTerm.UploadsMenu";
 
 static BOOL gStartupActivitiesPerformed = NO;
-// Generation for app state delta encoding. Initialized from database on restore.
-static NSInteger gAppStateGeneration = 0;
 // Prior to 8/7/11, there was only one window arrangement, always called Default.
 static NSString *LEGACY_DEFAULT_ARRANGEMENT_NAME = @"Default";
 static BOOL hasBecomeActive = NO;
@@ -266,6 +258,7 @@ static BOOL hasBecomeActive = NO;
 
     iTermFocusFollowsMouseController *_focusFollowsMouseController;
     iTermGlobalScopeController *_globalScopeController;
+    iTermUserDefaultsObserver *_userDefaultsObserver;
     iTermRestorableStateController *_restorableStateController;
     iTermUntitledWindowStateMachine *_untitledWindowStateMachine;
     iTermGlobalSearchWindowController *_globalSearchWindowController;
@@ -487,6 +480,12 @@ static NSModalResponse iTermCompareRenderingRunModal(id self, SEL _cmd) {
     if (action == @selector(checkForUpdatesFromMenu:)) {
         return [iTermSoftwareUpdater shared].canCheckForUpdates;
     }
+    if (action == @selector(moveSelectedTabsToNewWindow:)) {
+        // A terminal window names the count while it has a selection. Without
+        // one in the responder chain, don't leave its last count showing.
+        menuItem.title = [PseudoTerminal titleForMovingSelectedTabsToNewWindow];
+        return NO;
+    }
     if ([menuItem action] == @selector(toggleUseBackgroundPatternIndicator:)) {
       [menuItem setState:[self useBackgroundPatternIndicator]];
       return YES;
@@ -596,6 +595,8 @@ static NSModalResponse iTermCompareRenderingRunModal(id self, SEL _cmd) {
     } else if (menuItem.action == @selector(arrangeSplitPanesEvenly:)) {
         PTYTab *tab = [[[iTermController sharedInstance] currentTerminal] currentTab];
         return (tab.tiledSessions.count > 0 && !tab.isMaximized);
+    } else if (menuItem.action == @selector(cascadeWindows:)) {
+        return [[iTermController sharedInstance] canCascadeWindows];
     } else if (menuItem.action == @selector(makeScreenshot:)) {
         PTYTab *tab = [[[iTermController sharedInstance] currentTerminal] currentTab];
         return tab != nil;
@@ -822,7 +823,7 @@ static NSModalResponse iTermCompareRenderingRunModal(id self, SEL _cmd) {
  * end tell
  */
 - (BOOL)application:(NSApplication *)theApplication openFile:(NSString *)filename {
-    RLog(@"application:%@ openFile:%@", theApplication, filename);
+    RLog(@"application:%@ openFile:%@", theApplication, RLogRedact(filename, @"[path]"));
     if ([[filename pathExtension] isEqualToString:@"its"]) {
         if (![[NSFileManager defaultManager] homeDirectoryDotDir]) {
             return NO;
@@ -847,9 +848,9 @@ static NSModalResponse iTermCompareRenderingRunModal(id self, SEL _cmd) {
         return YES;
     }
     if ([filename hasSuffix:@".itermcolors"]) {
-        RLog(@"Importing color presets from %@", filename);
+        RLog(@"Importing color presets from %@", RLogRedact(filename, @"[path]"));
         if ([iTermColorPresets importColorPresetFromFile:filename]) {
-            [iTermWarning showWarningWithTitle:NSLocalizedStringWithDefaultValue(@"ColorPreset.ImportedMessage", nil, [NSBundle mainBundle], @"The color scheme was imported and added to presets. You can find it under Settings > Profiles > Colors > Load Presets….", @"Message telling the user where to find the imported color scheme")
+            [iTermWarning showWarningWithTitle:[NSString stringWithFormat:NSLocalizedStringWithDefaultValue(@"ColorPreset.ImportedMessageIn", nil, [NSBundle mainBundle], @"The color scheme was imported and added to presets. You can find it in “%@”.", @"Message telling the user where to find the imported color scheme. %@ is the path to a setting in Settings, such as “Settings › General › Magic › GPU rendering”, shown verbatim. Use words that take the grammatical case themselves so the path needn’t change form (as in German “unter „%@“” or Russian “в разделе «%@»”)."), [iTermSettingsPath pathToReference:iTermSettingsPathReferenceColorPresets]]
                                        actions:@[ iTermLocalizedOK() ]
                                      accessory:nil
                                     identifier:nil
@@ -890,7 +891,8 @@ static NSModalResponse iTermCompareRenderingRunModal(id self, SEL _cmd) {
         NSMutableDictionary *bookmark = [[[controller defaultBookmark] mutableCopy] autorelease];
 
         if (isDir) {
-            bookmark[KEY_WORKING_DIRECTORY] = filename;
+            // This setting is an interpolated string but the path should be taken literally.
+            bookmark[KEY_WORKING_DIRECTORY] = [iTermExpressionParser directoryForLiteralPath:filename];
             bookmark[KEY_CUSTOM_DIRECTORY] = kProfilePreferenceInitialDirectoryCustomValue;
         } else {
             // escape filename
@@ -970,7 +972,7 @@ static NSModalResponse iTermCompareRenderingRunModal(id self, SEL _cmd) {
         RLog(@"Not quitting automatically. Terminals are %@", terminals);
         return NO;
     }
-    PTYSession *buriedGateway = [[[iTermBuriedSessions sharedInstance] buriedSessions] objectPassingTest:^BOOL(PTYSession *session, NSUInteger index, BOOL *stop) {
+    PTYSession *buriedGateway = [[[iTermBuriedSessions sharedInstance] buriedSessions] it_objectPassingTest:^BOOL(PTYSession *session, NSUInteger index, BOOL *stop) {
         return session.isTmuxGateway && session.tmuxController.exitExpected;
     }];
     if (buriedGateway && [iTermPreferences boolForKey:kPreferenceKeyAutoHideTmuxClientSession]) {
@@ -1073,7 +1075,7 @@ static NSModalResponse iTermCompareRenderingRunModal(id self, SEL _cmd) {
     if (!_sparkleRestarting && [self quitWasRequestedBySparkle]) {
         // Sparkle's agent sent this quit but we never heard the warning. Treat it
         // exactly like a Sparkle restart.
-        RLog(@"Quit requested by Sparkle without prior notice; forcing state save");
+        SLog(@"Quit requested by Sparkle without prior notice; forcing state save");
         [self sparkleWillRestartApp:nil];
     } else if (!_sparkleRestarting && [iTermSoftwareUpdater shared].installPendingOnQuit) {
         // The user chose to install on quit, so this ordinary quit becomes an
@@ -1081,7 +1083,7 @@ static NSModalResponse iTermCompareRenderingRunModal(id self, SEL _cmd) {
         // confirmation since the user asked to quit. Jobs are killed as on any
         // other quit unless the keepJobsRunningWhenQuitInstallsUpdate advanced
         // setting is on (see shouldLeaveSessionsRunningOnQuit).
-        RLog(@"An update will install after this quit; forcing state save");
+        SLog(@"An update will install after this quit; forcing state save");
         [NSApp invalidateRestorableState];
         [[NSApp windows] makeObjectsPerformSelector:@selector(invalidateRestorableState)];
         _quitInstallsUpdate = YES;
@@ -1445,8 +1447,8 @@ void TurnOnDebugLoggingAutomatically(void) {
     }
     [iTermSoftwareUpdater shared].delegate = self;
     [[iTermApplication sharedApplication] updateAppearance];
-    [[iTermUserDefaults userDefaults] it_addObserverForKey:kPreferenceKeyTabStyle
-                                                     block:^(id _Nonnull newValue) {
+    _userDefaultsObserver = [[iTermUserDefaultsObserver alloc] init];
+    [_userDefaultsObserver observeKey:kPreferenceKeyTabStyle block:^{
         [[iTermApplication sharedApplication] updateAppearance];
         [[NSNotificationCenter defaultCenter] postNotificationName:kRefreshTerminalNotification
                                                             object:nil
@@ -1507,8 +1509,10 @@ void TurnOnDebugLoggingAutomatically(void) {
 
     // Enable restoring windows to their original Spaces if needed.
     // This has to happen after -initializeUserDefaults and before this method returns.
-    const BOOL restoreWorkspace = ([[iTermUserDefaults userDefaults] boolForKey:@"NoSyncWindowRestoresWorkspaceAtLaunch"] ||
+    const BOOL restoreWorkspaceForUpdate = [[iTermUserDefaults userDefaults] boolForKey:@"NoSyncWindowRestoresWorkspaceAtLaunch"];
+    const BOOL restoreWorkspace = (restoreWorkspaceForUpdate ||
                                    [iTermPreferences boolForKey:kPreferenceKeyRestoreWindowsToSameSpaces]);
+    [iTermSpacesRestorationNotice applicationWillRestoreWindowsForcedByUpdate:restoreWorkspaceForUpdate];
     if (restoreWorkspace) {
         DLog(@"Set NSWindowRestoresWorkspaceAtLaunch=YES");
         // Based on https://chromium.googlesource.com/chromium/src/+/refs/heads/main/chrome/browser/chrome_browser_main_mac.mm#128:
@@ -1550,8 +1554,9 @@ void TurnOnDebugLoggingAutomatically(void) {
 
     DLog(@"Add observers");
     [iTermLoggingHelper observeNotificationsWithHandler:^(NSString * _Nonnull guid) {
-        [[PreferencePanel sharedInstance] openToProfileWithGuid:guid
-                                                            key:KEY_AUTOLOG];
+        [iTermSettingsRouter revealSettingWithKey:KEY_AUTOLOG
+                                inProfileWithGuid:guid
+                                          makeKey:NO];
     }];
 
     if ([iTermPreferences boolForKey:kPreferenceKeyOpenArrangementAtStartup] ||
@@ -1640,6 +1645,9 @@ void TurnOnDebugLoggingAutomatically(void) {
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)aNotification {
+    // First, while the launch's open-application Apple event is current and before anything
+    // here can run a modal loop.
+    [iTermSpacesRestorationNotice applicationDidFinishLaunching];
     [iTermMacOS13RequirementNotice maybeShow];
     DLog(@"didFinishLaunching");
 
@@ -1709,6 +1717,7 @@ void TurnOnDebugLoggingAutomatically(void) {
     // Give the Companion Device Settings menu item its glyph and hide it when
     // the feature is disabled; keep it in sync if the setting changes.
     [self updateCompanionMenuItem];
+    [[iTermAIMenuItemVisibilityController shared] start];
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(updateCompanionMenuItem)
                                                  name:iTermAdvancedSettingsDidChange
@@ -1882,6 +1891,8 @@ void TurnOnDebugLoggingAutomatically(void) {
     [iTermClaudeCodeOnboarding reconcileTriggersCache];
     // A tmux profile created later gets the triggers if they are installed elsewhere.
     [iTermClaudeCodeOnboarding observeTmuxProfileCreation];
+    [iTermClaudeCodeOnboarding setUpBrowserNavigation];
+    [WorkgroupBrowserNavigationSheetController installClaudeCodePresenter];
 
     // Sticky claudeCodeIntegrationCompleted flag was added after
     // 3.7.0beta1/beta2 shipped; users who installed the
@@ -2037,7 +2048,7 @@ static iTermKeyEventReplayer *gReplayer;
 // to quit for an update. Either one is enough; both run so that a change in one
 // path cannot silently stop state from being saved.
 - (void)sparkleWillRestartApp:(NSNotification *)notification {
-    RLog(@"Sparkle is about to restart the app");
+    SLog(@"Sparkle is about to restart the app");
     [NSApp invalidateRestorableState];
     [[NSApp windows] makeObjectsPerformSelector:@selector(invalidateRestorableState)];
     _sparkleRestarting = YES;
@@ -2055,6 +2066,7 @@ static iTermKeyEventReplayer *gReplayer;
 - (BOOL)quitWasRequestedBySparkle {
     NSAppleEventDescriptor *event = [[NSAppleEventManager sharedAppleEventManager] currentAppleEvent];
     if (!event || event.eventClass != kCoreEventClass || event.eventID != kAEQuitApplication) {
+        SLog(@"Quit was not requested by a Quit Apple event");
         return NO;
     }
     // keyAddressAttr is the target (us), not the sender. The sender's pid is
@@ -2070,17 +2082,17 @@ static iTermKeyEventReplayer *gReplayer;
         NSAppleEventDescriptor *original = [event attributeDescriptorForKeyword:keyOriginalAddressAttr];
         NSAppleEventDescriptor *pidDescriptor = [original coerceToDescriptorType:typeKernelProcessID];
         if (pidDescriptor.data.length != sizeof(pid_t)) {
-            DLog(@"Quit event has no sender pid: spid=%@ from=%@", senderPID, original);
+            SLog(@"Quit event has no sender pid: spid=%@ from=%@", senderPID, original);
             return NO;
         }
         [pidDescriptor.data getBytes:&pid length:sizeof(pid)];
     }
     if (pid <= 0) {
-        DLog(@"Quit event has an invalid sender pid %d", pid);
+        SLog(@"Quit event has an invalid sender pid %d", pid);
         return NO;
     }
     NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-    DLog(@"Quit event came from pid %d, %@", pid, app.bundleIdentifier);
+    SLog(@"Quit event came from pid %d, %@", pid, app.bundleIdentifier);
     return [app.bundleIdentifier hasPrefix:@"org.sparkle-project.Sparkle"];
 }
 
@@ -2148,7 +2160,10 @@ static iTermKeyEventReplayer *gReplayer;
         return;
     }
     _sessionRestorationReported = YES;
+    [iTermSpacesRestorationNotice windowsDidFinishRestoring:[self restorableStateWindows]];
     [iTermChatTimerLaunch sessionsDidFinishRestoring];
+    [[iTermAgentConversationResumeOffers shared] sessionsDidFinishRestoring];
+    [iTermLaunchExperienceController sessionsDidFinishRestoring];
 }
 
 - (void)dynamicToolsDidChange:(NSNotification *)notification {
@@ -2181,7 +2196,7 @@ static iTermKeyEventReplayer *gReplayer;
 
 - (void)revealWithURL:(NSURL *)url {
     NSURLComponents *components = [[[NSURLComponents alloc] initWithURL:url resolvingAgainstBaseURL:NO] autorelease];
-    NSURLQueryItem *item = [components.queryItems objectPassingTest:^BOOL(NSURLQueryItem *item, NSUInteger index, BOOL *stop) {
+    NSURLQueryItem *item = [components.queryItems it_objectPassingTest:^BOOL(NSURLQueryItem *item, NSUInteger index, BOOL *stop) {
         return [item.name isEqualToString:@"sessionid"];
     }];
     if (item) {
@@ -2209,13 +2224,13 @@ static iTermKeyEventReplayer *gReplayer;
         [iTermAdvancedSettingsModel setShowSecureKeyboardEntryIndicator:NO];
     }
     if ([components.path isEqualToString:@"copy-block"]) {
-        NSString *guid = [components.queryItems objectPassingTest:^BOOL(NSURLQueryItem *element, NSUInteger index, BOOL *stop) {
+        NSString *guid = [components.queryItems it_objectPassingTest:^BOOL(NSURLQueryItem *element, NSUInteger index, BOOL *stop) {
             return [element.name isEqualToString:@"guid"];
         }].value;
         if (!guid) {
             guid = [[[iTermController sharedInstance] currentTerminal] currentSession].guid;
         }
-        NSString *blockID = [components.queryItems objectPassingTest:^BOOL(NSURLQueryItem *element, NSUInteger index, BOOL *stop) {
+        NSString *blockID = [components.queryItems it_objectPassingTest:^BOOL(NSURLQueryItem *element, NSUInteger index, BOOL *stop) {
             return [element.name isEqualToString:@"block"];
         }].value;
         if (guid && blockID) {
@@ -2271,7 +2286,7 @@ static iTermKeyEventReplayer *gReplayer;
 
 - (void)disableCommandSelection {
     [iTermPreferences setBool:NO forKey:kPreferenceKeyClickToSelectCommand];
-    [[PreferencePanel sharedInstance] openToPreferenceWithKey:kPreferenceKeyClickToSelectCommand];
+    [iTermSettingsRouter revealSettingWithKey:kPreferenceKeyClickToSelectCommand];
 }
 
 - (void)revealChatForSessionFromURL:(NSURL *)url {
@@ -2358,7 +2373,7 @@ static iTermKeyEventReplayer *gReplayer;
     if (!parentGuid) {
         return;
     }
-    PTYSession *parent = [[[iTermBuriedSessions sharedInstance] buriedSessions] objectPassingTest:^BOOL(PTYSession *element, NSUInteger index, BOOL *stop) {
+    PTYSession *parent = [[[iTermBuriedSessions sharedInstance] buriedSessions] it_objectPassingTest:^BOOL(PTYSession *element, NSUInteger index, BOOL *stop) {
         return [element.guid isEqualToString:parentGuid];
     }];
     if (!parent) {
@@ -2485,13 +2500,13 @@ static iTermKeyEventReplayer *gReplayer;
 - (void)runCommandFromURL:(NSURLComponents *)components internal:(BOOL)internal {
     NSString *hostname = [components.host sanitizedHostname];
     NSString *username = [components.user sanitizedUsername];
-    NSString *command = [[[components.queryItems objectPassingTest:^BOOL(NSURLQueryItem *element, NSUInteger index, BOOL *stop) {
+    NSString *command = [[[components.queryItems it_objectPassingTest:^BOOL(NSURLQueryItem *element, NSUInteger index, BOOL *stop) {
         return [element.name isEqualToString:@"c"];
     }].value stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] removingInvisibles];
-    NSString *directory = [components.queryItems objectPassingTest:^BOOL(NSURLQueryItem *element, NSUInteger index, BOOL *stop) {
+    NSString *directory = [components.queryItems it_objectPassingTest:^BOOL(NSURLQueryItem *element, NSUInteger index, BOOL *stop) {
         return [element.name isEqualToString:@"d"];
     }].value;
-    const BOOL silent = ([components.queryItems objectPassingTest:^BOOL(NSURLQueryItem *element, NSUInteger index, BOOL *stop) {
+    const BOOL silent = ([components.queryItems it_objectPassingTest:^BOOL(NSURLQueryItem *element, NSUInteger index, BOOL *stop) {
         return [element.name isEqualToString:@"silent"];
     }] != nil);
     iTermCommandURLHandler *handler = [[[iTermCommandURLHandler alloc] initWithCommand:command
@@ -3301,13 +3316,11 @@ static iTermKeyEventReplayer *gReplayer;
 }
 
 - (IBAction)showPrefWindow:(id)sender {
-    [[PreferencePanel sharedInstance] run];
-    [[[PreferencePanel sharedInstance] window] makeKeyAndOrderFront:self];
+    [iTermSettingsRouter showSettings];
 }
 
 - (IBAction)showAndOrderFrontRegardlessPrefWindow:(id)sender {
-    [self showPrefWindow:sender];
-    [[[PreferencePanel sharedInstance] window] orderFrontRegardless];
+    [iTermSettingsRouter showSettingsInFrontOfOtherApps];
 }
 
 - (IBAction)showBookmarkWindow:(id)sender {
@@ -4472,14 +4485,12 @@ static iTermKeyEventReplayer *gReplayer;
 // ********
 // If you change this also change -application:willEncodeRestorableState:.
 - (BOOL)encodeGraphWithEncoder:(iTermGraphEncoder *)encoder {
-    if ([[iTermApplication sharedApplication] it_restorableStateInvalid] ||
-        [[iTermHotKeyController sharedInstance] anyProfileHotkeyWindowHasInvalidState]) {
-        ++gAppStateGeneration;
-    }
-    [iTermApplication sharedApplication].it_restorableStateInvalid = NO;
+    // Always re-encoded. It holds hotkey windows and buried sessions, whose live sessions change
+    // without invalidating restorable state. The registries below have their own generations, so
+    // they still skip when unchanged.
     return [encoder encodeChildWithKey:@"app"
                             identifier:@""
-                            generation:gAppStateGeneration
+                            generation:iTermGenerationAlwaysEncode
                                  block:^BOOL(iTermGraphEncoder * _Nonnull encoder) {
         DLog(@"app encoding restorable state");
         NSTimeInterval start = [NSDate timeIntervalSinceReferenceDate];
@@ -4534,8 +4545,6 @@ static iTermKeyEventReplayer *gReplayer;
         DLog(@"No app record");
         return;
     }
-    // Preserve generation from the record so unchanged state can skip re-encoding.
-    gAppStateGeneration = app.generation;
 
     iTermEncoderGraphRecord *screenCharRecord = [app childRecordWithKey:kScreenCharRestorableStateKey identifier:@""];
     if (screenCharRecord) {

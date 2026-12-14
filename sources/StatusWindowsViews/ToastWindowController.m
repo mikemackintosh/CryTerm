@@ -8,9 +8,12 @@
 
 #import "ToastWindowController.h"
 #import <QuartzCore/QuartzCore.h>
+#import "DebugLogging.h"
+#import "NSAppearance+iTerm.h"
 #import "NSScreen+iTerm.h"
+#import "PTYSession.h"
 #import "PseudoTerminal.h"
-#import "RoundedRectView.h"
+#import "iTerm2SharedARC-Swift.h"
 #import "iTermController.h"
 
 static NSMutableArray *visibleToast;
@@ -58,27 +61,31 @@ static NSMutableArray *visibleToast;
 + (void)showToastWithMessage:(NSString *)message duration:(NSInteger)duration screenCoordinate:(NSPoint)screenCoordinate pointSize:(CGFloat)pointSize center:(BOOL)center {
     ToastWindowController *toast = [[ToastWindowController alloc] init];
 
+    PTYSession *session = [[iTermController sharedInstance] currentTerminal].currentSession;
+    NSAppearance *sessionAppearance = [NSAppearance it_appearanceForSessionBackgroundColor:session.effectiveUnprocessedBackgroundColor];
+    BOOL isDark = (sessionAppearance ?: NSApp.effectiveAppearance).it_isDark;
+
     NSTextField *textField = [[NSTextField alloc] init];
-    [textField setTextColor:[NSColor whiteColor]];
+    [textField setTextColor:isDark ? [NSColor whiteColor] : [NSColor blackColor]];
     [textField setBackgroundColor:[NSColor clearColor]];
     [textField setFont:[NSFont systemFontOfSize:pointSize weight:NSFontWeightMedium]];
     [textField setBordered:NO];
     [textField setStringValue:message];
     [textField setEditable:NO];
     NSShadow *textShadow = [[NSShadow alloc] init];
-    textShadow.shadowColor = [[NSColor blackColor] colorWithAlphaComponent:0.3];
+    textShadow.shadowColor = [isDark ? [NSColor blackColor] : [NSColor whiteColor] colorWithAlphaComponent:0.3];
     textShadow.shadowOffset = NSMakeSize(0, -1);
     textShadow.shadowBlurRadius = 2.0;
     [textField setShadow:textShadow];
     [textField sizeToFit];
 
-    RoundedRectView *roundedRect = [[RoundedRectView alloc] init];
+    iTermTransparentLayerView *sizingView = [[iTermTransparentLayerView alloc] init];
     const int hPadding = 28;
     const int vPadding = 14;
-    [roundedRect setFrame:NSMakeRect(0,
-                                     0,
-                                     textField.frame.size.width + hPadding * 2,
-                                     textField.frame.size.height + vPadding * 2)];
+    [sizingView setFrame:NSMakeRect(0,
+                                    0,
+                                    textField.frame.size.width + hPadding * 2,
+                                    textField.frame.size.height + vPadding * 2)];
     [textField setFrame:NSMakeRect(textField.frame.origin.x + hPadding,
                                    textField.frame.origin.y + vPadding,
                                    textField.frame.size.width,
@@ -90,7 +97,7 @@ static NSMutableArray *visibleToast;
     }
 
     const CGFloat cornerRadius = 10.0;
-    NSSize contentSize = roundedRect.frame.size;
+    NSSize contentSize = sizingView.frame.size;
 
     // Make window larger to accommodate spring overshoot (20% extra on each side)
     const CGFloat overshootPadding = 0.2;
@@ -105,6 +112,13 @@ static NSMutableArray *visibleToast;
                                                      defer:NO
                                                    screen:screen];
     [panel setOpaque:NO];
+    // A panel hides when iTerm2 deactivates and comes back when it activates. Let
+    // the toast join every Space so coming back never switches to the Space it was
+    // shown on, and keep it out of Exposé and window cycling, like CompanionToast.
+    panel.collectionBehavior = (NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                NSWindowCollectionBehaviorFullScreenAuxiliary |
+                                NSWindowCollectionBehaviorStationary |
+                                NSWindowCollectionBehaviorIgnoresCycle);
     NSRect windowRect;
     if (center) {
         windowRect = NSMakeRect(screenCoordinate.x - windowWidth / 2,
@@ -138,8 +152,8 @@ static NSMutableArray *visibleToast;
     vev.wantsLayer = YES;
     vev.blendingMode = NSVisualEffectBlendingModeBehindWindow;
     vev.state = NSVisualEffectStateActive;
-    vev.material = NSVisualEffectMaterialHUDWindow;
-    vev.appearance = [NSAppearance appearanceNamed:NSAppearanceNameVibrantDark];
+    vev.material = isDark ? NSVisualEffectMaterialHUDWindow : NSVisualEffectMaterialSheet;
+    vev.appearance = [NSAppearance appearanceNamed:isDark ? NSAppearanceNameVibrantDark : NSAppearanceNameVibrantLight];
     vev.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     vev.maskImage = maskImage;
     [container addSubview:vev];
@@ -190,7 +204,7 @@ static NSMutableArray *visibleToast;
 
     [toast setWindow:panel];
     [toast hideAfterDelay:duration];
-    for (ToastWindowController *other in visibleToast) {
+    for (ToastWindowController *other in [visibleToast copy]) {
         [other hideToast];
     }
     [visibleToast addObject:toast];
@@ -213,10 +227,20 @@ static NSMutableArray *visibleToast;
         return;
     }
     hiding_ = YES;
-    [[self.window.contentView animator] setAlphaValue:0];
-    [visibleToast performSelector:@selector(removeObject:)
-                       withObject:self
-                       afterDelay:[[NSAnimationContext currentContext] duration]];
+    [hideTimer_ invalidate];
+    hideTimer_ = nil;
+    NSWindow *window = self.window;
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+        [[window.contentView animator] setAlphaValue:0];
+    } completionHandler:^{
+        // Fading the content leaves the panel ordered in. If it isn't ordered
+        // out it lingers invisibly, and because a panel hides on deactivate,
+        // AppKit orders it back in each time iTerm2 activates, which switches
+        // to the Space it was created on.
+        DLog(@"Order out toast window %@", window);
+        [window orderOut:nil];
+        [visibleToast removeObject:self];
+    }];
 }
 
 @end

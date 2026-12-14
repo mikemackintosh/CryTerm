@@ -52,6 +52,14 @@ const double iTermStatusBarBaseComponentDefaultPriority = 5;
         if (!_class) {
             return nil;
         }
+        // The archive can come from the drag pasteboard, so any application
+        // can name any class here. Accept only status bar components: the
+        // protocol declares +statusBarComponentDefaultKnobs and
+        // -initWithConfiguration:scope:, which are all this factory sends.
+        if (![_class conformsToProtocol:@protocol(iTermStatusBarComponent)]) {
+            DLog(@"Rejecting archived status bar component class %@: it does not conform to iTermStatusBarComponent", className);
+            return nil;
+        }
     }
     return self;
 }
@@ -178,7 +186,7 @@ const double iTermStatusBarBaseComponentDefaultPriority = 5;
     return nil;
 }
 
-- (NSColor *)statusBarBackgroundColor {
+- (nullable NSColor *)statusBarBackgroundColor {
     return _advancedConfiguration.backgroundColor;
 }
 
@@ -188,13 +196,13 @@ const double iTermStatusBarBaseComponentDefaultPriority = 5;
 
 - (NSArray<iTermStatusBarComponentKnob *> *)minMaxWidthKnobs {
     iTermStatusBarComponentKnob *maxWidthKnob =
-    [[iTermStatusBarComponentKnob alloc] initWithLabelText:@"Maximum Width:"
+    [[iTermStatusBarComponentKnob alloc] initWithLabelText:NSLocalizedStringWithDefaultValue(@"StatusBarKnob.MaximumWidth", nil, [NSBundle mainBundle], @"Maximum Width:", @"Label for a status bar component setting: maximum width")
                                                       type:iTermStatusBarComponentKnobTypeDouble
                                                placeholder:@""
                                               defaultValue:@(INFINITY)
                                                        key:iTermStatusBarMaximumWidthKey];
     iTermStatusBarComponentKnob *minWidthKnob =
-    [[iTermStatusBarComponentKnob alloc] initWithLabelText:@"Minimum Width:"
+    [[iTermStatusBarComponentKnob alloc] initWithLabelText:NSLocalizedStringWithDefaultValue(@"StatusBarKnob.MinimumWidth", nil, [NSBundle mainBundle], @"Minimum Width:", @"Label for a status bar component setting: minimum width")
                                                       type:iTermStatusBarComponentKnobTypeDouble
                                                placeholder:@""
                                               defaultValue:[@(self.defaultMinimumWidth) stringValue]
@@ -229,7 +237,7 @@ const double iTermStatusBarBaseComponentDefaultPriority = 5;
 }
 
 - (iTermStatusBarComponentKnob *)newPriorityKnob {
-    return [[iTermStatusBarComponentKnob alloc] initWithLabelText:@"Priority:"
+    return [[iTermStatusBarComponentKnob alloc] initWithLabelText:NSLocalizedStringWithDefaultValue(@"StatusBarKnob.Priority", nil, [NSBundle mainBundle], @"Priority:", @"Label for a status bar component setting: priority. Components with low priority are hidden first when space is short.")
                                                              type:iTermStatusBarComponentKnobTypeDouble
                                                       placeholder:@""
                                                      defaultValue:self.class.statusBarComponentDefaultKnobs[iTermStatusBarPriorityKey]
@@ -242,10 +250,10 @@ const double iTermStatusBarBaseComponentDefaultPriority = 5;
         NSString *title;
         switch (self.advancedConfiguration.layoutAlgorithm) {
             case iTermStatusBarLayoutAlgorithmSettingTightlyPacked:
-                title = @"Compression Resistance:";
+                title = NSLocalizedStringWithDefaultValue(@"StatusBarKnob.CompressionResistance", nil, [NSBundle mainBundle], @"Compression Resistance:", @"Label for a status bar component setting: how strongly the component resists being shrunk");
                 break;
             case iTermStatusBarLayoutAlgorithmSettingStable:
-                title = @"Size Multiple:";
+                title = NSLocalizedStringWithDefaultValue(@"StatusBarKnob.SizeMultiple", nil, [NSBundle mainBundle], @"Size Multiple:", @"Label for a status bar component setting: size relative to other stretchable components");
                 break;
         }
         compressionResistanceKnob =
@@ -440,11 +448,11 @@ const double iTermStatusBarBaseComponentDefaultPriority = 5;
 }
 
 - (void)itermWebViewJavascriptError:(NSString *)errorText {
-    XLog(@"Unhandled javascript error: %@", errorText);
+    RLog(@"Unhandled javascript error: %@", errorText);
 }
 
 - (void)itermWebViewWillExecuteJavascript:(NSString *)javascript {
-    XLog(@"Unexpected javascript execution: %@", javascript);
+    RLog(@"Unexpected javascript execution: %@", RLogRedact(javascript, [NSString stringWithFormat:@"[%@ characters]", @(javascript.length)]));
 }
 
 - (BOOL)itermWebViewShouldAllowInvocation {

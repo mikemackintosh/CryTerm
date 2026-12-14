@@ -156,10 +156,12 @@ class ToolStatus: NSView {
     // coalescing contract. Internal (not private) for the same reason
     // resolveSessionForReload is.
     var shortcutReloadCount = 0
-    // Session GUIDs the user has snoozed via the row context menu. Transient
-    // per-tool UI state (not persisted): snoozed rows sink to the bottom and
-    // render dimmed, and auto-un-snooze when their status next changes.
-    private var snoozedSessionIDs = Set<String>()
+    // Snooze is shared with the tab bar and kept by SessionStatusController:
+    // snoozed rows sink to the bottom and render dimmed, and wake when their
+    // status next changes.
+    private func isSnoozed(_ sessionID: String) -> Bool {
+        return SessionStatusController.instance.isSnoozed(sessionID: sessionID)
+    }
     // Holds the memoized lookup result weakly, so a key present with a
     // now-nil session means "was resolved, but that session has since
     // died" — which resolveSessionForReload reports the same as a miss
@@ -208,7 +210,8 @@ class ToolStatus: NSView {
         super.init(frame: frameRect)
 
         // Help button
-        helpButton = PopoverHelpButton(helpText: Self.helpMarkdown)
+        // Made when clicked: it names a place in Settings, and finding that may load the Settings window.
+        helpButton = PopoverHelpButton(makeHelpText: { Self.helpMarkdown })
         helpButton.controlSize = .small
         helpButton.sizeToFit()
         helpButton.autoresizingMask = [.minXMargin]
@@ -293,8 +296,16 @@ class ToolStatus: NSView {
                        name: .iTermTabDidChangePositionInWindow,
                        object: nil)
         nc.addObserver(self,
+                       selector: #selector(snoozeDidChange(_:)),
+                       name: SessionStatusController.snoozeDidChangeNotification,
+                       object: nil)
+        nc.addObserver(self,
                        selector: #selector(prioritiesDidChange(_:)),
                        name: StatusPrioritySettings.didChangeNotification,
+                       object: nil)
+        nc.addObserver(self,
+                       selector: #selector(statusColorsDidChange(_:)),
+                       name: StatusPrioritySettings.colorsDidChangeNotification,
                        object: nil)
         nc.addObserver(self,
                        selector: #selector(programStatusRecordsDidChange(_:)),
@@ -457,6 +468,21 @@ extension ToolStatus {
             preferredEdge: .maxY)
     }
 
+    /// A color override changed. This follows a color picker live and
+    /// colors do not affect order, so redraw the visible rows without
+    /// re-sorting. prioritiesDidChange re-sorts once the change is saved.
+    @objc func statusColorsDidChange(_ notification: Notification) {
+        guard let tableView = _tableView else {
+            return
+        }
+        let visible = tableView.rows(in: tableView.visibleRect)
+        guard visible.length > 0 else {
+            return
+        }
+        tableView.reloadData(forRowIndexes: IndexSet(integersIn: visible.lowerBound..<visible.upperBound),
+                             columnIndexes: IndexSet(integersIn: 0..<tableView.numberOfColumns))
+    }
+
     @objc func prioritiesDidChange(_ notification: Notification) {
         // Fires for priority-order edits and for toggling workgroup merging.
         // Re-sort the full model, recompute the rendered view, and reload.
@@ -467,7 +493,7 @@ extension ToolStatus {
         updateSelectionWithoutChangingFirstResponder()
     }
 
-    static let helpMarkdown = String(localized: "ToolStatus.HelpMarkdown", defaultValue: """
+    static var helpMarkdown: String { String(localized: "ToolStatus.HelpMarkdownIn", defaultValue: """
     ## Session Status
 
     The **Session Status** tool shows the status of sessions across all tabs. Each entry displays the \
@@ -475,7 +501,7 @@ extension ToolStatus {
 
     ### Setting Status
 
-    **Triggers:** Add a **Set Tab Status** trigger in **Prefs > Profiles > Advanced > Triggers**. \
+    **Triggers:** Add a **Set Tab Status** trigger in “\(SettingsPathReference.triggers.path)”. \
     It lets you set the status text, dot color, and text color when a regex matches terminal output.
 
     **Control Sequence (OSC 21337):** Programs can set tab status directly:
@@ -507,8 +533,9 @@ extension ToolStatus {
     ### Snoozing
 
     Right-click a row and choose **Snooze** to move it to the bottom of the list and \
-    dim it. A snoozed entry automatically un-snoozes the next time its status changes.
-    """, comment: "Help text shown for the Session Status toolbelt tool")
+    dim it, either until its status changes or for a fixed time. A snoozed entry \
+    automatically un-snoozes the next time its status changes, or when its time is up.
+    """, comment: "Help text shown for the Session Status toolbelt tool. %@ is the path to a setting in Settings, such as “Settings › Profiles › Triggers”, shown verbatim. Use words that take the grammatical case themselves so the path needn’t change form (as in German “unter „%@“” or Russian “в разделе «%@»”).") }
 }
 
 // MARK: - Private methods
@@ -809,7 +836,7 @@ private extension ToolStatus {
     /// current ordering. Cheap (the toolbelt is small) and preserves selection
     /// and scroll, unlike a full reloadData(). No-op when nothing is snoozed.
     private func refreshSeparators() {
-        guard !snoozedSessionIDs.isEmpty,
+        guard statuses.contains(where: { $0.snoozed }),
               let tableView = _tableView,
               !displayedRows.isEmpty else {
             return
@@ -866,10 +893,6 @@ private extension ToolStatus {
             statuses = updated
             return .inserted(at: j)
         case .removed:
-            // Drop any snooze so a session whose status later reappears
-            // comes back un-snoozed, and so the set doesn't accumulate
-            // GUIDs of gone sessions.
-            snoozedSessionIDs.remove(key)
             guard let i = statuses.firstIndex(where: { $0.sessionID == key }) else {
                 return .none
             }
@@ -883,9 +906,8 @@ private extension ToolStatus {
                 it_assert(false, "mutateModel(.updated) for \(key) but session is not in statuses; applyModelChange should only route here when inLocal is true")
                 return .none
             }
-            // A status change auto-un-snoozes the row. makeStatus reads the
-            // snooze set, so clear it first to get snoozed == false.
-            snoozedSessionIDs.remove(key)
+            // SessionStatusController has already woken a snoozed session,
+            // so makeStatus gives snoozed == false.
             var updated = statuses
             updated[i] = makeStatus(tabStatus: value!, sessionID: key)
             updated.sort()
@@ -983,7 +1005,7 @@ private extension ToolStatus {
         }
         return (fromRecords + fromStatuses).map { child in
             var child = child
-            child.snoozed = snoozedSessionIDs.contains(child.sessionID)
+            child.snoozed = isSnoozed(child.sessionID)
             return child
         }
     }
@@ -1232,8 +1254,12 @@ private extension ToolStatus {
             }
         }
         // Session is in a different tab — show tab shortcut
-        let tabIndex = Int(terminal.index(of: sessionTab)) + 1  // 0-based to 1-based
-        if tabIndex < 1 || tabIndex > 9 {
+        // Numbered as the tab bar shows them, which may be sorted.
+        guard let position = terminal.tabsInShortcutOrder().firstIndex(of: sessionTab) else {
+            return nil
+        }
+        let tabIndex = position + 1  // 0-based to 1-based
+        if tabIndex > 9 {
             return nil
         }
         guard let tabTag = iTermPreferencesModifierTag(
@@ -1293,10 +1319,12 @@ private extension ToolStatus {
     private func makeStatus(tabStatus: iTermSessionTabStatus, sessionID: String) -> Status {
         return Status(tabStatus: tabStatus,
                       sessionID: sessionID,
-                      snoozed: snoozedSessionIDs.contains(sessionID))
+                      snoozed: isSnoozed(sessionID))
     }
 
-    func configureCell(_ cell: ToolStatusCellView, for row: Int) {
+    /// Pass `measuring` for a cell that only measures a row's height and is
+    /// never shown.
+    func configureCell(_ cell: ToolStatusCellView, for row: Int, measuring: Bool = false) {
         let hasChildren: Bool
         switch displayedRows[row] {
         case .session(_, let children):
@@ -1331,14 +1359,14 @@ private extension ToolStatus {
 
         var dotImage: NSImage?
         if tabStatus.hasIndicator {
-            let c = tabStatus.indicatorColor
+            let c = tabStatus.displayIndicatorColor
             let color = NSColor(srgbRed: c.r, green: c.g, blue: c.b, alpha: 1)
             dotImage = iTermSessionTabStatus.dotImage(color: color, size: 10, dotDiameter: 6)
         }
 
         var statusColor: NSColor?
-        if tabStatus.hasStatusTextColor {
-            let c = tabStatus.statusTextColor
+        if tabStatus.hasDisplayStatusTextColor {
+            let c = tabStatus.displayStatusTextColor
             statusColor = NSColor(srgbRed: c.r, green: c.g, blue: c.b, alpha: 1)
         }
 
@@ -1357,7 +1385,8 @@ private extension ToolStatus {
                            : tabStatus.detailText,
                        armed: NotifyOnStatusChangeController.instance.isSessionArmed(forGuid: status.sessionID),
                        dimmed: status.snoozed,
-                       showSeparator: isFirstSnoozedRow(row))
+                       showSeparator: isFirstSnoozedRow(row),
+                       liveName: !measuring)
     }
 }
 
@@ -1383,10 +1412,17 @@ extension ToolStatus {
     }
 
     private func configureChildCell(_ cell: ToolStatusCellView, child: ChildRow, dimmed: Bool) {
-        cell.configureChild(dotImage: Self.dotImage(child.indicatorColor),
+        let settings = StatusPrioritySettings.shared
+        let indicatorColor = child.indicatorColor.map {
+            settings.dotColorOverride(for: child.statusText) ?? $0
+        }
+        // Status text is always drawn, so its override applies even when
+        // the program sent no text color. The dot's applies only to a dot.
+        let statusTextColor = settings.textColorOverride(for: child.statusText) ?? child.statusTextColor
+        cell.configureChild(dotImage: Self.dotImage(indicatorColor),
                             label: child.label,
                             statusText: Self.childStatusText(child),
-                            statusColor: child.statusTextColor.map {
+                            statusColor: statusTextColor.map {
                                 NSColor(srgbRed: $0.r, green: $0.g, blue: $0.b, alpha: 1)
                             },
                             detail: child.detail,
@@ -1437,7 +1473,7 @@ extension ToolStatus: NSTableViewDelegate {
         if measuringCell == nil {
             measuringCell = ToolStatusCellView(frame: .zero)
         }
-        configureCell(measuringCell!, for: row)
+        configureCell(measuringCell!, for: row, measuring: true)
         measuringCell!.frame = NSRect(x: 0, y: 0, width: tableView.frame.width, height: 0)
         measuringCell!.needsLayout = true
         measuringCell!.layoutSubtreeIfNeeded()
@@ -1493,24 +1529,11 @@ extension ToolStatus: NSMenuDelegate {
         // A merged row stands for a whole workgroup, so its checkmark reflects
         // (and its toggle affects) every member, not just the representative.
         // A child row stands for the one peer its record came from.
+        // The targets are snoozed and woken as a unit, so a merged row reads
+        // as snoozed (a snoozed member only represents when all are).
         let members = snoozeTargets(forRow: row)
-        let item = NSMenuItem(title: String(localized: "ToolStatus.Snooze", defaultValue: "Snooze", comment: "Snooze label/accessibility description"),
-                              action: #selector(toggleSnooze(_:)),
-                              keyEquivalent: "")
-        item.target = self
-        item.state = allSnoozed(members) ? .on : .off
-        item.representedObject = members
-        menu.addItem(item)
-    }
-
-    @objc func toggleSnooze(_ sender: NSMenuItem) {
-        guard let members = sender.representedObject as? [String] else {
-            return
-        }
-        // Toggle the targets as a unit: if every one is already snoozed,
-        // un-snooze them all; otherwise snooze them all so a merged row
-        // reads as snoozed (a snoozed member only represents when all are).
-        setSnoozed(!allSnoozed(members), forSessionIDs: members)
+        menu.addItem(SnoozeMenu.item(title: String(localized: "ToolStatus.Snooze", defaultValue: "Snooze", comment: "Snooze label/accessibility description"),
+                                     sessionIDs: members))
     }
 
     // The snooze toolbar button acts on the selected row, doing the same
@@ -1573,29 +1596,38 @@ extension ToolStatus: NSMenuDelegate {
     }
 
     private func allSnoozed(_ sessionIDs: [String]) -> Bool {
-        return !sessionIDs.isEmpty && sessionIDs.allSatisfy { snoozedSessionIDs.contains($0) }
+        return !sessionIDs.isEmpty && sessionIDs.allSatisfy { isSnoozed($0) }
     }
 
+    // The controller announces the change, and snoozeDidChange updates the
+    // list, as it does for a change made in the tab bar.
     private func setSnoozed(_ snoozed: Bool, forSessionIDs sessionIDs: [String]) {
-        let ids = Set(sessionIDs)
-        guard !ids.isEmpty else {
+        SessionStatusController.instance.setSnoozed(snoozed, sessionIDs: sessionIDs)
+    }
+
+    @objc private func snoozeDidChange(_ notification: Notification) {
+        // A status change woke these. That change reaches didChange, which
+        // updates the row after the debounce interval. Reloading now would
+        // show the row awake with its old status, or with none after a
+        // removal, until then.
+        if notification.userInfo?[SessionStatusController.wokenByStatusChangeKey] as? Bool == true {
             return
         }
-        if snoozed {
-            snoozedSessionIDs.formUnion(ids)
-        } else {
-            snoozedSessionIDs.subtract(ids)
+        guard let ids = notification.userInfo?[SessionStatusController.sessionIDsKey] as? Set<String>,
+              statuses.contains(where: { ids.contains($0.sessionID) }) else {
+            return
         }
         // Reflect the new flags on the model, re-sort so snoozed rows sink to
         // the bottom, and reload. A snooze toggle can move rows across the
         // whole list, so a full reload is simpler than animating each move.
         for i in statuses.indices where ids.contains(statuses[i].sessionID) {
-            statuses[i].snoozed = snoozed
+            statuses[i].snoozed = isSnoozed(statuses[i].sessionID)
         }
         statuses.sort()
         rebuildDisplayed()
         _tableView?.reloadData()
         updateSelectionWithoutChangingFirstResponder()
+        updateSnoozeButtonAppearance()
     }
 }
 

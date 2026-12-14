@@ -45,6 +45,7 @@ NSString *const kGraphicRenditionBackgroundBlueKey = @"BG Blue";
 NSString *const kGraphicRenditionBackgroundModeKey = @"BG Mode";
 
 NSString *const kGraphicRenditionHasUnderlineColorKey = @"Has underline color";
+NSString *const kGraphicRenditionOverlineKey = @"Overline";
 NSString *const kGraphicRenditionUnderlineColorCodeKey = @"Underline Color/Red";
 NSString *const kGraphicRenditionUnderlineGreenKey = @"Underline Green";
 NSString *const kGraphicRenditionUnderlineBlueKey = @"Underline Blue";
@@ -93,6 +94,7 @@ NSString *const kTerminalStateAutorepeatModeKey = @"Autorepeat Mode";
 NSString *const kTerminalStateBidiSupportModeKey = @"Bidi Support Mode";
 NSString *const kTerminalStateBidiDirectionHintKey = @"Bidi Direction Hint";
 NSString *const kTerminalStateInsertModeKey = @"Insert Mode";
+NSString *const kTerminalStateLineFeedModeKey = @"Line Feed Mode";
 NSString *const kTerminalStateSendReceiveModeKey = @"Send/Receive Mode";
 NSString *const kTerminalStateCharsetKey = @"Charset";
 NSString *const kTerminalStateMouseModeKey = @"Mouse Mode";
@@ -222,6 +224,8 @@ typedef struct {
     NSMutableArray<NSNumber *> *_mainKeyReportingModeStack;
     NSMutableArray<NSNumber *> *_alternateKeyReportingModeStack;
     VT100SavedColors *_savedColors;
+    // DEC private mode number -> whether it was set, recorded by XTSAVE for XTRESTORE.
+    NSMutableDictionary<NSNumber *, NSNumber *> *_xtsavedModes;
     VT100TerminalSGRStackEntry _sgrStack[VT100TerminalMaxSGRStackEntries];
     int _sgrStackSize;
     BOOL _isScreenLike;
@@ -233,6 +237,10 @@ typedef struct {
 
     NSNumber *_currentLiteral;
     iTermEmulationLevel _vtLevel;
+    // The highest level the terminal type allows. DECSCL changes _vtLevel but not this, so a
+    // program that lowered the level can raise it again, as in xterm, where DECSCL is checked
+    // against the configured terminal id rather than the current level.
+    iTermEmulationLevel _maxVTLevel;
     // Each screen's flags when its key reporting mode stack is empty. The kitty keyboard
     // protocol requires the main and alternate screens to have independent state. Issue 13204.
     VT100TerminalKeyReportingFlags _mainKeyReportingFlags;
@@ -288,7 +296,9 @@ static const int kMaxScreenRows = 4096;
         altSavedCursor_.invalid = YES;
         _unicodeVersionStack = [[NSMutableArray alloc] init];
         _savedColors = [[VT100SavedColors alloc] init];
+        _xtsavedModes = [[NSMutableDictionary alloc] init];
         _vtLevel = iTermEmulationLevel500;
+        _maxVTLevel = iTermEmulationLevel500;
         [self updateDefaultChar];
     }
     return self;
@@ -336,6 +346,7 @@ static const int kMaxScreenRows = 4096;
     } else {
         _vtLevel = iTermEmulationLevel500;
     }
+    _maxVTLevel = _vtLevel;
     _output.emulationLevel = _vtLevel;
     RLog(@"Set emulation level to %@ based on termtype %@", @(_vtLevel), termtype);
     self.isAnsi = [_termType rangeOfString:@"ANSI"
@@ -426,6 +437,7 @@ static const int kMaxScreenRows = 4096;
     self.sendUnsolicitedDarkModeDSR = NO;
     self.preserveScreenOnDECCOLM = NO;
     self.insertMode = NO;
+    self.lineFeedMode = NO;
     self.sendReceiveMode = NO;
     self.bracketedPasteMode = NO;
     self.charset = 0;
@@ -435,7 +447,7 @@ static const int kMaxScreenRows = 4096;
     // The setter notifies the delegate when the mode actually changes.
     [_delegate terminalSetUseColumnScrollRegion:NO];
     self.reportFocus = NO;
-    self.protectedMode = VT100TerminalProtectedModeNone;
+    [self resetProtectedMode];
     self.allowColumnMode = NO;
     receivingFile_ = NO;
     _discardingFile = NO;
@@ -791,6 +803,7 @@ static const int kMaxScreenRows = 4096;
 
 - (void)updateExternalAttributes {
     if (!graphicRendition_.hasUnderlineColor &&
+        !graphicRendition_.overline &&
         !graphicRendition_.hasDualModeFg &&
         !graphicRendition_.hasDualModeBg &&
         _currentURL == nil &&
@@ -801,6 +814,7 @@ static const int kMaxScreenRows = 4096;
     }
     _externalAttributes = [iTermExternalAttribute attributeHavingUnderlineColor:graphicRendition_.hasUnderlineColor
                                                                  underlineColor:graphicRendition_.underlineColor
+                                                                       overline:graphicRendition_.overline
                                                                             url:_currentURL
                                                                     blockIDList:self.currentBlockIDList
                                                                     controlCode:_currentLiteral
@@ -1140,7 +1154,18 @@ static const int kMaxScreenRows = 4096;
         return;
     }
     _protectedMode = protectedMode;
+    [self updateDefaultChar];
     [self.delegate terminalProtectedModeDidChangeTo:_protectedMode];
+}
+
+// EPA turns off protection for new characters without telling the delegate, which keeps ISO
+// mode so that erasing still spares the characters SPA protected, as in xterm. A reset must
+// tell the delegate even when this side already reads None, or the screen stays in ISO mode
+// and every later erase honors protection and fills with spaces.
+- (void)resetProtectedMode {
+    _protectedMode = VT100TerminalProtectedModeNone;
+    [self updateDefaultChar];
+    [self.delegate terminalProtectedModeDidChangeTo:VT100TerminalProtectedModeNone];
 }
 
 - (void)setLiteralMode:(BOOL)literalMode {
@@ -1156,6 +1181,10 @@ static const int kMaxScreenRows = 4096;
     memset(&graphicRendition_, 0, sizeof(graphicRendition_));
     [self updateExternalAttributes];
     [self updateDefaultChar];
+}
+
+static int VT100TerminalSaturatingAdd(int a, int b) {
+    return (int)MAX((long long)INT_MIN, MIN((long long)INT_MAX, (long long)a + (long long)b));
 }
 
 // TODO: Respect DECSACE
@@ -1211,27 +1240,37 @@ static const int kMaxScreenRows = 4096;
         rect.size.height <= 0) {
         return;
     }
-    const VT100GridCoord dest = VT100GridCoordMake(token.csi->p[5] - 1, token.csi->p[6] - 1);
+    // CSI Pts ; Pls ; Pbs ; Prs ; Pps ; Ptd ; Pld ; Ppd $ v: the destination's top row (p[5])
+    // comes before its left column (p[6]).
+    VT100GridCoord dest = VT100GridCoordMake(token.csi->p[6] - 1, token.csi->p[5] - 1);
     if (dest.x < 0 || dest.y < 0) {
         return;
+    }
+    if (self.originMode) {
+        // Like the source rectangle (see rectangleInToken:), the destination counts from the
+        // margins' top-left corner in origin mode.
+        const VT100GridRect scrollRegion = [_delegate terminalScrollRegion];
+        dest.x = VT100TerminalSaturatingAdd(dest.x, scrollRegion.origin.x);
+        dest.y = VT100TerminalSaturatingAdd(dest.y, scrollRegion.origin.y);
     }
     [_delegate terminalCopyFrom:rect to:dest];
 }
 
 - (void)executeDECFRA:(VT100Token *)token {
-    if (token.csi->count < 1) {
+    // Check the parameter's range before narrowing it, so 65601 is rejected rather than truncated
+    // to 65 ('A'). An omitted or zero character fills with spaces, as in xterm.
+    const int param = token.csi->count < 1 ? 0 : token.csi->p[0];
+    const int code = param <= 0 ? ' ' : param;
+    if (code < 32) {
         return;
     }
-    const unichar ch = token.csi->p[0];
-    if (ch < 32) {
+    if (code > 126 && code < 160) {
         return;
     }
-    if (ch > 126 && ch < 160) {
+    if (code > 255) {
         return;
     }
-    if (ch > 255) {
-        return;
-    }
+    const unichar ch = code;
     const VT100GridRect rect = [self rectangleInToken:token startingAtIndex:1 defaultRectangle:[self defaultRectangle]];
     if (rect.origin.x < 0 ||
         rect.origin.y < 0 ||
@@ -1273,7 +1312,10 @@ static const int kMaxScreenRows = 4096;
     ScreenCharSetUnderlineStyle(&c, VT100UnderlineStyleSingle);
     c.image = 0;
     c.virtualPlaceholder = NO;
+    // Erased cells are never protected, even while DECSCA or SPA is in effect.
+    c.guarded = NO;
     _defaultChar = c;
+    _defaultExternalAttribute = VT100GraphicRenditionEraseExternalAttribute(&graphicRendition_);
 
     CopyForegroundColor(&c, self.foregroundColorCode);
     CopyBackgroundColor(&c, self.backgroundColorCode);
@@ -1492,9 +1534,13 @@ static const int kMaxScreenRows = 4096;
     }
 }
 
-- (void)sendDarkModeDSR {
+- (NSData *)darkModeDSR {
     const int subcode = [_delegate terminalIsInDarkMode] ? 1 : 2;
-    [_delegate terminalSendReport:[self.output reportDECDSR:997 :subcode]];
+    return [self.output reportDECDSR:997 :subcode];
+}
+
+- (void)sendDarkModeDSR {
+    [_delegate terminalSendReport:[self darkModeDSR]];
 }
 
 - (VT100GridRect)rectangleInToken:(VT100Token *)token
@@ -1526,11 +1572,23 @@ static const int kMaxScreenRows = 4096;
     }
 
     if (self.originMode) {
+        // Saturate rather than overflow: a coordinate beyond the screen stays beyond it.
         VT100GridRect scrollRegion = [_delegate terminalScrollRegion];
-        coordRange.start.x += scrollRegion.origin.x;
-        coordRange.start.y += scrollRegion.origin.y;
-        coordRange.end.x += scrollRegion.origin.x;
-        coordRange.end.y += scrollRegion.origin.y;
+        coordRange.start.x = VT100TerminalSaturatingAdd(coordRange.start.x, scrollRegion.origin.x);
+        coordRange.start.y = VT100TerminalSaturatingAdd(coordRange.start.y, scrollRegion.origin.y);
+        coordRange.end.x = VT100TerminalSaturatingAdd(coordRange.end.x, scrollRegion.origin.x);
+        coordRange.end.y = VT100TerminalSaturatingAdd(coordRange.end.y, scrollRegion.origin.y);
+
+        // As in xterm, a rectangle in origin mode cannot reach outside the margins: each corner
+        // is clamped to them. The bounds are 1-based, like coordRange.
+        const int minX = scrollRegion.origin.x + 1;
+        const int minY = scrollRegion.origin.y + 1;
+        const int maxX = VT100GridRectMax(scrollRegion).x + 1;
+        const int maxY = VT100GridRectMax(scrollRegion).y + 1;
+        coordRange.start.x = MIN(MAX(coordRange.start.x, minX), maxX);
+        coordRange.start.y = MIN(MAX(coordRange.start.y, minY), maxY);
+        coordRange.end.x = MIN(MAX(coordRange.end.x, minX), maxX);
+        coordRange.end.y = MIN(MAX(coordRange.end.y, minY), maxY);
     }
 
     // Convert the coordRange to a 0-based rect (all coords are 1-based so far) and return it.
@@ -1794,7 +1852,7 @@ static const int kMaxScreenRows = 4096;
         [_delegate terminalSetCharset:i toLineDrawingMode:NO];
     }
 
-    self.protectedMode = VT100TerminalProtectedModeNone;
+    [self resetProtectedMode];
 
     // Reset DECCKM
     self.cursorMode = NO;
@@ -1821,6 +1879,9 @@ static const int kMaxScreenRows = 4096;
 
     // Reset INSERT
     self.insertMode = NO;
+
+    // Reset LNM, as kitty does.
+    self.lineFeedMode = NO;
 
     // Reset SRM
     self.sendReceiveMode = NO;
@@ -2090,6 +2151,11 @@ static BOOL VT100TokenIsTmux(VT100Token *token) {
         case VT100CC_LF:
         case VT100CC_VT:
         case VT100CC_FF:
+            if (self.lineFeedMode) {
+                // Linefeed mode returns to the start of the line first, so the column follows
+                // the margins of the row the cursor starts on.
+                [delegate terminalCarriageReturn];
+            }
             [delegate terminalLineFeed];
             break;
         case VT100CC_CR:
@@ -2126,11 +2192,17 @@ static BOOL VT100TokenIsTmux(VT100Token *token) {
         case VT100CSI_CUP:
             [delegate terminalMoveCursorToX:token.csi->p[1] y:token.csi->p[0]];
             break;
-        case VT100CSI_CHT:
-            for (int i = 0; i < token.csi->p[0]; i++) {
+        case VT100CSI_CHT: {
+            // Without wraparound each tab moves the cursor right or, at the right margin, does
+            // nothing, so no more tabs than there are columns can have any effect. With
+            // wraparound each tab can wrap and scroll, so cap the count as REP does.
+            const int limit = [iTermAdvancedSettingsModel tabsWrapAround] ? 65535 : [delegate terminalSizeInCells].width;
+            const int count = MIN(limit, token.csi->p[0]);
+            for (int i = 0; i < count; i++) {
                 [delegate terminalAppendTabAtCursor:!_softAlternateScreenMode];
             }
             break;
+        }
         case VT100CSI_CUU:
             [delegate terminalCursorUp:token.csi->p[0] > 0 ? token.csi->p[0] : 1
                        andToStartOfLine:NO];
@@ -2309,6 +2381,7 @@ static BOOL VT100TokenIsTmux(VT100Token *token) {
             // protected characters on-screen.
             self.dirty = YES;
             _protectedMode = VT100TerminalProtectedModeNone;
+            [self updateDefaultChar];
             break;
 
         case VT100CSI_DECSERA:
@@ -2343,6 +2416,9 @@ static BOOL VT100TokenIsTmux(VT100Token *token) {
                     _protectedMode = VT100TerminalProtectedModeDEC;
                     break;
             }
+            // Characters appended at the cursor take their attributes, including the protected
+            // bit, from the processed default char, so it must follow the protected mode.
+            [self updateDefaultChar];
             [delegate terminalProtectedModeDidChangeTo:VT100TerminalProtectedModeDEC];
             break;
 
@@ -2356,7 +2432,7 @@ static BOOL VT100TokenIsTmux(VT100Token *token) {
             }
             break;
         case VT100CSI_DECSCL:
-            if (_vtLevel >= iTermEmulationLevel200) {
+            if (_maxVTLevel >= iTermEmulationLevel200) {
                 [self executeSetConformanceLevel:token.csi->p[0]];
             } else {
                 RLog(@"vtlevel %@ denied", @(_vtLevel));
@@ -2406,6 +2482,9 @@ static BOOL VT100TokenIsTmux(VT100Token *token) {
                     case 12:
                         self.sendReceiveMode = !mode;
                         break;
+                    case 20:  // LNM
+                        self.lineFeedMode = mode;
+                        break;
                 }
             }
             break;
@@ -2433,6 +2512,14 @@ static BOOL VT100TokenIsTmux(VT100Token *token) {
 
         case XTERMCC_XTSMGRAPHICS:
             [self executeSetRequestGraphics:token];
+            break;
+
+        case XTERMCC_XTSAVE:
+            [self executeXTSAVE:token];
+            break;
+
+        case XTERMCC_XTRESTORE:
+            [self executeXTRESTORE:token];
             break;
 
         case VT100CSI_DECSTR:
@@ -3010,19 +3097,19 @@ static BOOL VT100TokenIsTmux(VT100Token *token) {
             break;
         }
         case XTERMCC_REPORT_CELL_SIZE_PIX: {
-            // Report the cell size in points, not backing-store pixels. This
-            // matches xterm.js (and therefore VS Code and Cursor), which report
-            // CSS pixels for both this and CSI 14 t, and it is consistent with
-            // iTerm2's own CSI 14 t, which reports the text area in points. (It
-            // differs from Ghostty, which reports device pixels for both; but
-            // matching Ghostty would require also changing CSI 14 t, and would
-            // make a client that computes columns = 14t-width / 16t-width get the
-            // wrong answer here since our 14 t is in points.)
+            // Report the cell size in device pixels, as xterm, Ghostty, and kitty do.
+            // This is the unit iTerm2 uses to turn image pixels into cells for kitty
+            // graphics, sixel, and (with retinaInlineImages on) OSC 1337 File, and the
+            // unit of the sixel geometry report. It used to be points, which were half
+            // the right size on a Retina display (issue 13267). CSI 14 t is
+            // deliberately left in points because programs have relied on it for years.
             double scale = 0;
             const NSSize cellSize = [delegate terminalCellSizeInPoints:&scale];
+            const double pixelsPerPoint = (isfinite(scale) && scale > 1) ? scale : 1;
             NSString *s = [NSString stringWithFormat:@"\033[6;%d;%dt",
-                           (int)round(cellSize.height),
-                           (int)round(cellSize.width)];
+                           (int)round(cellSize.height * pixelsPerPoint),
+                           (int)round(cellSize.width * pixelsPerPoint)];
+            DLog(@"Report cell size %@ scale %@: %@", NSStringFromSize(cellSize), @(scale), s);
             [delegate terminalSendReport:[s dataUsingEncoding:NSUTF8StringEncoding]];
             break;
         }
@@ -3360,6 +3447,15 @@ static BOOL VT100TokenIsTmux(VT100Token *token) {
         case DCS_REQUEST_TERMCAP_TERMINFO:
             [self executeRequestTermcapTerminfo:token];
             break;
+
+        case DCS_XTGETXRES: {
+            // A request with no names gets no reply, as in xterm.
+            NSString *reply = [iTermXTGETXRESReply replyForNames:token.string ?: @""];
+            if (reply && [delegate terminalShouldSendReport:NO]) {
+                [delegate terminalSendReport:[reply dataUsingEncoding:NSUTF8StringEncoding]];
+            }
+            break;
+        }
 
         case DCS_SIXEL:
             if (_vtLevel >= iTermEmulationLevel200) {
@@ -3950,7 +4046,7 @@ static BOOL VT100TokenIsTmux(VT100Token *token) {
             break;
 
         case ColorMode24bit:
-            [result addObject:[NSString stringWithFormat:@"38:2:1:%@:%@:%@",
+            [result addObject:[NSString stringWithFormat:@"38:2::%@:%@:%@",
               @(graphicRendition.fgColorCode), @(graphicRendition.fgGreen), @(graphicRendition.fgBlue)]];
             if (graphicRendition.hasDualModeFg && graphicRendition.fgDarkColorMode == ColorMode24bit) {
                 [result addObject:[NSString stringWithFormat:@"38:12:%@:%@:%@:%@:%@:%@",
@@ -3975,7 +4071,7 @@ static BOOL VT100TokenIsTmux(VT100Token *token) {
             if (graphicRendition.bgColorCode < 8) {
                 [result addObject:[NSString stringWithFormat:@"%@", @(graphicRendition.bgColorCode + 40)]];
             } else if (graphicRendition.bgColorCode < 16) {
-                [result addObject:[NSString stringWithFormat:@"%@", @(graphicRendition.bgColorCode + 100)]];
+                [result addObject:[NSString stringWithFormat:@"%@", @(graphicRendition.bgColorCode - 8 + 100)]];
             } else {
                 [result addObject:[NSString stringWithFormat:@"48:5:%@", @(graphicRendition.bgColorCode)]];
             }
@@ -4007,7 +4103,7 @@ static BOOL VT100TokenIsTmux(VT100Token *token) {
             break;
 
         case ColorMode24bit:
-            [result addObject:[NSString stringWithFormat:@"48:2:1:%@:%@:%@",
+            [result addObject:[NSString stringWithFormat:@"48:2::%@:%@:%@",
               @(graphicRendition.bgColorCode), @(graphicRendition.bgGreen), @(graphicRendition.bgBlue)]];
             if (graphicRendition.hasDualModeBg && graphicRendition.bgDarkColorMode == ColorMode24bit) {
                 [result addObject:[NSString stringWithFormat:@"48:12:%@:%@:%@:%@:%@:%@",
@@ -4066,6 +4162,9 @@ static BOOL VT100TokenIsTmux(VT100Token *token) {
     }
     if (graphicRendition.strikethrough) {
         [result addObject:@"9"];
+    }
+    if (graphicRendition.overline) {
+        [result addObject:@"53"];
     }
     if (graphicRendition.hasUnderlineColor) {
         const VT100TerminalColorValue uc = graphicRendition.underlineColor;
@@ -4654,7 +4753,7 @@ static NSString *VT100TerminalCompactFloat(CGFloat value) {
             [self pushUnicodeVersion:value];
         } else if ([value hasPrefix:@"pop"]) {
             [self popUnicodeVersion:value];
-        } else if ([value isNumeric]) {
+        } else if ([value it_isNumeric]) {
             [_delegate terminalSetUnicodeVersion:[value integerValue]];
         }
     } else if ([key isEqualToString:@"SetColors"]) {
@@ -5410,7 +5509,9 @@ typedef NS_ENUM(int, iTermDECRPMSetting)  {
 
 - (void)executeCharacterPositionRelative:(int)dx {
     const int width = [_delegate terminalSizeInCells].width;
-    const int proposed = [_delegate terminalCursorX] + dx;
+    // Moving more than the width stops at the edge, as the width does. Clamping keeps the sum
+    // from overflowing.
+    const int proposed = [_delegate terminalCursorX] + MIN(dx, width);
     const int x = MIN(proposed, width);
     [_delegate terminalSetCursorX:x];
 }
@@ -5521,6 +5622,52 @@ typedef NS_ENUM(int, iTermDECRPMSetting)  {
         return;
     }
     [_delegate terminalSendReport:[_output reportSavedColorsUsed:_savedColors.used largestUsed:_savedColors.last]];
+}
+
+// XTSAVE: CSI ? Pm s. Records whether each listed DEC private mode is set. Modes whose value
+// can't be read (or that are permanently set or reset) are not recorded, so XTRESTORE leaves
+// them alone.
+- (void)executeXTSAVE:(VT100Token *)token {
+    for (int i = 0; i < token.csi->count; i++) {
+        const int mode = token.csi->p[i];
+        if (mode <= 0) {
+            continue;
+        }
+        __weak __typeof(self) weakSelf = self;
+        [[self promiseOfSettingForDECRequestMode:mode] then:^(NSNumber * _Nonnull value) {
+            [weakSelf didReadSetting:value.intValue forXTSAVEOfMode:mode];
+        }];
+    }
+}
+
+- (void)didReadSetting:(iTermDECRPMSetting)setting forXTSAVEOfMode:(int)mode {
+    switch (setting) {
+        case iTermDECRPMSettingSet:
+            _xtsavedModes[@(mode)] = @YES;
+            break;
+        case iTermDECRPMSettingReset:
+            _xtsavedModes[@(mode)] = @NO;
+            break;
+        default:
+            DLog(@"Not saving DEC mode %d with setting %d", mode, (int)setting);
+            break;
+    }
+}
+
+// XTRESTORE: CSI ? Pm r. Puts each listed DEC private mode back the way XTSAVE found it.
+- (void)executeXTRESTORE:(VT100Token *)token {
+    for (int i = 0; i < token.csi->count; i++) {
+        const int mode = token.csi->p[i];
+        NSNumber *saved = _xtsavedModes[@(mode)];
+        if (!saved) {
+            continue;
+        }
+        VT100Token *setReset = [VT100Token token];
+        setReset->type = saved.boolValue ? VT100CSI_DECSET : VT100CSI_DECRST;
+        setReset.csi->count = 1;
+        setReset.csi->p[0] = mode;
+        [self executeDecSetReset:setReset];
+    }
 }
 
 - (void)executeSetRequestGraphics:(VT100Token *)token {
@@ -5872,7 +6019,8 @@ typedef NS_ENUM(int, iTermDECRPMSetting)  {
                                            self.graphicRendition.blink,
                                            self.graphicRendition.underline,
                                            self.graphicRendition.bold,
-                                           [_delegate terminalWillAutoWrap] && self.wraparoundMode,
+                                           // As in xterm, a wrap is pending even with autowrap off.
+                                           [_delegate terminalWillAutoWrap],
                                            lineDrawingMode,
                                            self.originMode);
         [_delegate terminalSendReport:[self.output reportCursorInformation:info]];
@@ -5910,6 +6058,8 @@ static iTermPromise<NSNumber *> *VT100TerminalPromiseOfDECRPMSettingFromBoolean(
             break;
         case 12:
             return VT100TerminalDECRPMSettingFromBoolean(self.sendReceiveMode);
+        case 20:  // LNM
+            return VT100TerminalDECRPMSettingFromBoolean(self.lineFeedMode);
     }
     return iTermDECRPMSettingPermanentlyReset;
 }
@@ -6126,6 +6276,10 @@ static iTermPromise<NSNumber *> *VT100TerminalPromiseOfDECRPMSettingFromBoolean(
         dict[kGraphicRenditionBgDarkBlueKey] = @(graphicRendition.bgDarkBlue);
         dict[kGraphicRenditionBgDarkModeKey] = @(graphicRendition.bgDarkColorMode);
     }
+    // Written only when set, so other renditions keep the shape older versions wrote.
+    if (graphicRendition.overline) {
+        dict[kGraphicRenditionOverlineKey] = @YES;
+    }
     if (graphicRendition.hasUnderlineColor && graphicRendition.underlineColor.hasDarkVariant) {
         dict[kGraphicRenditionHasDarkUnderlineKey] = @YES;
         dict[kGraphicRenditionUnderlineDarkRedKey] = @(graphicRendition.underlineColor.redDark);
@@ -6162,6 +6316,7 @@ static iTermPromise<NSNumber *> *VT100TerminalPromiseOfDECRPMSettingFromBoolean(
     graphicRendition.underlineColor.green = [dict[kGraphicRenditionUnderlineGreenKey] intValue];
     graphicRendition.underlineColor.blue = [dict[kGraphicRenditionUnderlineBlueKey] intValue];
     graphicRendition.underlineColor.mode = [dict[kGraphicRenditionUnderlineModeKey] intValue];
+    graphicRendition.overline = [dict[kGraphicRenditionOverlineKey] boolValue];
 
     // Dual-mode fields. Missing keys (older state files) default to NO/0
     // via boolValue/intValue on nil, so a single-color rendition is fully
@@ -6243,6 +6398,7 @@ static iTermPromise<NSNumber *> *VT100TerminalPromiseOfDECRPMSettingFromBoolean(
            kTerminalStateBidiSupportModeKey: @(self.bidiSupportMode),
            kTerminalStateBidiDirectionHintKey: @(self.bidiDirectionHint),
            kTerminalStateInsertModeKey: @(self.insertMode),
+           kTerminalStateLineFeedModeKey: @(self.lineFeedMode),
            kTerminalStateSendReceiveModeKey: @(self.sendReceiveMode),
            kTerminalStateCharsetKey: @(self.charset),
            kTerminalStateMouseModeKey: @(self.mouseMode),
@@ -6318,6 +6474,7 @@ static iTermPromise<NSNumber *> *VT100TerminalPromiseOfDECRPMSettingFromBoolean(
     self.bidiSupportMode = bidiSupportMode ? bidiSupportMode.boolValue : YES;
     self.bidiDirectionHint = (iTermBidiDirection)[dict[kTerminalStateBidiDirectionHintKey] intValue];
     self.insertMode = [dict[kTerminalStateInsertModeKey] boolValue];
+    self.lineFeedMode = [dict[kTerminalStateLineFeedModeKey] boolValue];
     self.sendReceiveMode = [dict[kTerminalStateSendReceiveModeKey] boolValue];
     self.charset = [dict[kTerminalStateCharsetKey] intValue];
     self.mouseMode = [dict[kTerminalStateMouseModeKey] intValue];

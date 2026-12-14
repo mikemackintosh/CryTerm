@@ -16,6 +16,7 @@
 #import "iTermWarning.h"
 #import "iTerm2SharedARC-Swift.h"
 #import "PreferencePanel.h"
+#import "iTerm2SharedARC-Swift.h"
 
 NSString *const iTermProcessTypeDidChangeNotification = @"iTermProcessTypeDidChangeNotification";
 
@@ -127,6 +128,10 @@ NSString *const iTermProcessTypeDidChangeNotification = @"iTermProcessTypeDidCha
     IBOutlet NSTextField *_topBottomMargins;
     IBOutlet NSStepper *_topBottomMarginsStepper;
 
+    // Settings > Appearance > Panes, defined by AppearancePanesPage. Its outlets above are found
+    // by name from its nodes.
+    iTermSettingsLegacyPageHost *_panesPage;
+
     IBOutlet NSButton *_hideMenuItemIcons;
 
     IBOutlet NSButton *_showMenuBarItem;
@@ -136,6 +141,10 @@ NSString *const iTermProcessTypeDidChangeNotification = @"iTermProcessTypeDidCha
 
 - (void)awakeFromNib {
     PreferenceInfo *info;
+
+    _panesPage = [[iTermSettingsLegacyPageHost alloc] initWithPageIdentifier:@"appearance.panes"
+                                                                   container:self];
+    [_panesPage bind];
 
     __weak __typeof(self) weakSelf = self;
     info = [self defineControl:_tabPosition
@@ -148,12 +157,6 @@ NSString *const iTermProcessTypeDidChangeNotification = @"iTermProcessTypeDidCha
                            key:kPreferenceKeyStatusBarPosition
                    relatedView:_statusBarPositionLabel
                           type:kPreferenceInfoTypePopup];
-    info.onChange = ^{ [weakSelf postRefreshNotification]; };
-
-    info = [self defineControl:_perPaneStatusBars
-                           key:kPreferenceKeySeparateStatusBarsPerPane
-                   relatedView:nil
-                          type:kPreferenceInfoTypeCheckbox];
     info.onChange = ^{ [weakSelf postRefreshNotification]; };
 
     info = [self defineControl:_tabStyle
@@ -172,24 +175,6 @@ NSString *const iTermProcessTypeDidChangeNotification = @"iTermProcessTypeDidCha
                    relatedView:_appIconLabel
                           type:kPreferenceInfoTypePopup];
     info.onChange = ^{ [iTermAppIconController settingDidChange]; };
-
-    info = [self defineControl:_sideMargins
-                           key:kPreferenceKeySideMargins
-                   relatedView:_sideMarginsLabel
-                          type:kPreferenceInfoTypeIntegerTextField];
-    [self associateStepper:_sideMarginsStepper withPreference:info];
-    info.onChange = ^{
-        [weakSelf postRefreshNotification];
-    };
-
-    info = [self defineControl:_topBottomMargins
-                           key:kPreferenceKeyTopBottomMargins
-                   relatedView:_topBottomMarginsLabel
-                          type:kPreferenceInfoTypeIntegerTextField];
-    info.onChange = ^{
-        [weakSelf postRefreshNotification];
-    };
-    [self associateStepper:_topBottomMarginsStepper withPreference:info];
 
     info = [self defineControl:_hideTab
                            key:kPreferenceKeyHideTabBar
@@ -235,28 +220,6 @@ NSString *const iTermProcessTypeDidChangeNotification = @"iTermProcessTypeDidCha
 
     info = [self defineControl:_showNewOutputIndicator
                            key:kPreferenceKeyShowNewOutputIndicator
-                   relatedView:nil
-                          type:kPreferenceInfoTypeCheckbox];
-    info.onChange = ^() { [weakSelf postRefreshNotification]; };
-
-    info = [self defineControl:_showPaneTitles
-                           key:kPreferenceKeyShowPaneTitles
-                   relatedView:nil
-                          type:kPreferenceInfoTypeCheckbox];
-    info.onChange = ^() { [weakSelf postRefreshNotification]; };
-
-    info = [self defineControl:_showPaneTitlesEvenIfOnlyOnePane
-                           key:kPreferenceKeyShowPaneTitlesEvenIfOnlyOnePane
-                   relatedView:nil
-                          type:kPreferenceInfoTypeCheckbox];
-    info.onChange = ^() { [weakSelf postRefreshNotification]; };
-    info.shouldBeEnabled = ^BOOL {
-        return [weakSelf boolForKey:kPreferenceKeyShowPaneTitles];
-    };
-    [info addShouldBeEnabledDependencyOnSetting:kPreferenceKeyShowPaneTitles controller:self];
-
-    info = [self defineControl:_separateBackgroundImages
-                           key:kPreferenceKeyPerPaneBackgroundImage
                    relatedView:nil
                           type:kPreferenceInfoTypeCheckbox];
     info.onChange = ^() { [weakSelf postRefreshNotification]; };

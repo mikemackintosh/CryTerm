@@ -43,14 +43,14 @@ NS_ASSUME_NONNULL_BEGIN
                      modifiedCharacter:(UTF32Char)modifiedCharacter NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
 
-- (NSString * _Nullable)keyInBindingDictionary:(NSDictionary<NSString *, NSDictionary *> *)dict;
-- (NSDictionary * _Nullable)valueInBindingDictionary:(NSDictionary<NSString *, NSDictionary *> *)dict;
+- (NSString * _Nullable)keyInBindingDictionary:(nullable NSDictionary<NSString *, NSDictionary *> *)dict;
+- (NSDictionary * _Nullable)valueInBindingDictionary:(nullable NSDictionary<NSString *, NSDictionary *> *)dict;
 
 // YES if some binding in `dict` shares this keystroke's physical key and modifiers
 // (its portableSerialized), regardless of the character. Used to detect that a
 // keystroke would match were language-agnostic (physical key) matching enabled.
 // Returns NO if this keystroke has no virtual key code.
-- (BOOL)hasPhysicalKeyMatchInDictionary:(NSDictionary<NSString *, NSDictionary *> *)dict;
+- (BOOL)hasPhysicalKeyMatchInDictionary:(nullable NSDictionary<NSString *, NSDictionary *> *)dict;
 - (iTermKeystroke *)keystrokeWithoutVirtualKeyCode;
 
 // If `key` uses the three-part serialization written by older versions ("0xchar-0xmods-0xkeycode"),
@@ -65,7 +65,8 @@ NS_ASSUME_NONNULL_BEGIN
 @interface iTermTouchbarItem: NSObject<NSCopying>
 @property (nonatomic, readonly) NSString *identifier;
 
-- (instancetype)initWithIdentifier:(NSString *)identifier NS_DESIGNATED_INITIALIZER;
+// Nil unless the identifier begins with “touchbar:”.
+- (nullable instancetype)initWithIdentifier:(NSString *)identifier NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
 
 - (nullable NSString *)keyInDictionary:(NSDictionary *)dict;

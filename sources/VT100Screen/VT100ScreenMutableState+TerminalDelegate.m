@@ -457,6 +457,8 @@ typedef struct {
     if (_collectInputForPrinting) {
         [self.printBuffer appendString:@"\n"];
     } else {
+        // A line feed cancels a pending wrap, even when it scrolls, as in kitty and xterm.
+        [self.currentGrid cancelPendingWrap];
         [self appendLineFeed];
     }
     [self clearTriggerLine];
@@ -486,15 +488,16 @@ typedef struct {
 // to the top of the screen and drawing over whatever was already there, destroying content the user
 // can still see (for example, Claude Code does this on launch via CSI H followed by line erases).
 // When such a program moves the cursor above the start of its output, before it has written any
-// output of its own, scroll the visible screen into history first so that content is preserved, as
-// though it had sent CSI 2J.
+// output of its own, scroll the visible screen into history first so that content is preserved,
+// much as though it had sent CSI 2J, except that no kitty image with an id is freed.
 //
-// We gate on appendedTextSinceCommandExecuted (reset at FTCS C, set on any append) rather than
-// inspecting the grid, because the screen may still show leftover content from a previous command
-// that also didn’t clear on exit (e.g. relaunching Claude Code). That leftover content needs to be
-// preserved too, but it would make a grid-contents check wrongly conclude this command had already
-// produced output. The flag reflects only what *this* command has drawn, so it stays correct across
-// relaunches and naturally fires at most once per command (the program’s first draw sets it).
+// We gate on appendedTextSinceCommandExecuted (reset at FTCS C, set when text is appended or a
+// kitty image is shown) rather than inspecting the grid, because the screen may still show
+// leftover content from a previous command that also didn’t clear on exit (e.g. relaunching
+// Claude Code). That leftover content needs to be preserved too, but it would make a grid-contents
+// check wrongly conclude this command had already produced output. The flag reflects only what
+// *this* command has drawn, so it stays correct across relaunches and naturally fires at most once
+// per command (the program’s first draw sets it).
 - (void)saveScreenToScrollbackIfCursorMovedAboveCommandOutput {
     if (![iTermAdvancedSettingsModel saveScrollbackWhenCursorMovesAbovePrompt]) {
         return;
@@ -522,7 +525,7 @@ typedef struct {
         // user’s above it to preserve.
         return;
     }
-    [self eraseInDisplayBeforeCursor:YES afterCursor:YES decProtect:NO];
+    [self eraseScreenKeepingKittyImages];
 }
 
 // Like saveScreenToScrollbackIfCursorMovedAboveCommandOutput, but anchored on folds instead of the
@@ -596,11 +599,22 @@ typedef struct {
     }
     // Scroll the fold (and everything above it) into history. Mirrors the accounting in
     // scrollScreenIntoHistory; the fold mark rides along at its absolute position and stays valid.
-    const int linesToScroll = bottommostFoldRow + 1;
+    // A kitty image that starts on or above the fold's row goes into history whole with it, so the
+    // rows it covers below the fold go too, up to a screen's height. An image that would still
+    // reach the screen after a screen's height of rows has moved, because it extends below the
+    // screen's last row, is deleted as if it had scrolled out of history, as when the screen is
+    // saved above a command's output.
+    iTermKittyImageController *kittyStore = self.kittyImageController;
+    const long long lastKittyImageLine = [kittyStore lastLineOfPlacementsStartingAtOrAbove:_bottommostFoldAbsLine];
+    const long long rowsThroughKittyImages = MIN((long long)self.currentGrid.size.height,
+                                                 lastKittyImageLine - gridTopAbs + 1);
+    const int linesToScroll = (int)MAX((long long)bottommostFoldRow + 1, rowsThroughKittyImages);
     for (int i = 0; i < linesToScroll; i++) {
         [self incrementOverflowBy:[self.currentGrid scrollWholeScreenUpIntoLineBuffer:self.linebuffer
                                                                   unlimitedScrollback:self.unlimitedScrollback]];
     }
+    [kittyStore removePlacementsStartingAtOrAbove:_bottommostFoldAbsLine
+                                  endingAtOrBelow:self.kittyScreenTopAbsLine];
     // The fold (and any above it) is now in history. Recompute on the next cursor move.
     _foldCacheDirty = YES;
     [self setNeedsRedraw];
@@ -693,10 +707,13 @@ typedef struct {
     DLog(@"Will send a report. Rollback and pause");
     self.reportSyncCount = self.reportSyncCount + 1;
     [self.tokenExecutor rollBackCurrentToken];
-    iTermTokenExecutorUnpauser *unpauser = [self.tokenExecutor pause];
+    iTermTokenExecutorUnpauser *unpauser = [self.tokenExecutor pauseWithReason:@"Send report"];
     const BOOL arm = coalescible;
     __weak __typeof(self) weakSelf = self;
-    [self addJoinedSideEffect:^(id<VT100ScreenDelegate> delegate) {
+    // Urgent because it holds a pause and the program is blocked waiting for the
+    // reply. In a background session a batched sync would wait out most of a
+    // second. Issue 13271.
+    [self addUrgentJoinedSideEffect:^(id<VT100ScreenDelegate> delegate) {
         DLog(@"Synced; allow the re-executed report and (if coalescible) arm skip-sync");
         // Allow the rolled-back token to send when it re-executes.
         weakSelf.allowNextReport = YES;
@@ -806,6 +823,10 @@ typedef struct {
     screen_char_t *line = [self.currentGrid screenCharsAtLineNumber:y];
     const int oldCursorX = self.currentGrid.cursorX;
     int newCursorX;
+    // Cells cleared to the default character get its external attribute (dual-mode colors), as
+    // other clears do. The other external attributes move with their cells.
+    const screen_char_t defaultChar = [self.currentGrid defaultChar];
+    iTermExternalAttribute *fillEA = [self.currentGrid externalAttributeForFillChar:&defaultChar];
 
     if (iTermLineAttributeIsDoubleWidth(attr)) {
         // Expanding: normal → double-width.
@@ -820,12 +841,15 @@ typedef struct {
             }
         }
         // Clear positions beyond where expanded content will go.
-        screen_char_t blank = [self.currentGrid defaultChar];
+        const screen_char_t blank = defaultChar;
         for (int i = contentLen * 2; i < width; i++) {
             line[i] = blank;
         }
         // Expand in-place (works backwards to avoid overwriting source data).
         ScreenCharExpandWithDWLSpacers(line, line, contentLen);
+        [[lineInfo externalAttributesCreatingIfNeeded:fillEA != nil] expandForDoubleWidthWithContentLength:contentLen
+                                                                                                     width:width
+                                                                                                      fill:fillEA];
         // Cursor stays over the same character, which is now twice as wide.
         // If it was in the right half of the line, clamp to the right margin.
         newCursorX = MIN(oldCursorX * 2, width - 1);
@@ -835,10 +859,12 @@ typedef struct {
         const int effectiveWidth = width / 2;
         ScreenCharCompactRemovingDWLSpacers(line, line, width);
         // Fill the rest with blanks.
-        screen_char_t blank = [self.currentGrid defaultChar];
+        const screen_char_t blank = defaultChar;
         for (int i = effectiveWidth; i < width; i++) {
             line[i] = blank;
         }
+        [[lineInfo externalAttributesCreatingIfNeeded:fillEA != nil] compactFromDoubleWidthWithWidth:width
+                                                                                                fill:fillEA];
         newCursorX = oldCursorX / 2;
     }
 
@@ -869,7 +895,7 @@ typedef struct {
 
 - (int)terminalRelativeCursorX {
     DLog(@"begin");
-    return self.currentGrid.cursorX - self.currentGrid.leftMargin + 1;
+    return self.currentGrid.pendingWrapAwareCursorX - self.currentGrid.leftMargin + 1;
 }
 
 - (int)terminalRelativeCursorY {
@@ -1449,7 +1475,13 @@ typedef struct {
 
 - (void)terminalInsertEmptyCharsAtCursor:(int)n {
     DLog(@"begin %@", @(n));
-    const int count = [self.currentGrid currentLineIsDoubleWidth] ? n * 2 : n;
+    if (![self cancelPendingWrapRespectingMargins:YES]) {
+        return;
+    }
+    // Inserting more than the width clears to the margin, as the width does. Clamping keeps the
+    // doubling from overflowing.
+    const int clamped = MIN(n, self.currentGrid.size.width);
+    const int count = [self.currentGrid currentLineIsDoubleWidth] ? clamped * 2 : clamped;
     [self.currentGrid insertChar:[self.currentGrid defaultChar]
               externalAttributes:nil
                               at:self.currentGrid.cursor
@@ -1489,7 +1521,10 @@ typedef struct {
         scrollRegionRect.size.width++;
         DLog(@"In right margin");
     }
-    BOOL cursorInScrollRegion = VT100GridCoordInRect(self.currentGrid.cursor, scrollRegionRect);
+    // A cursor with a wrap pending at the right margin is on the margin, inside the region.
+    const VT100GridCoord cursor = VT100GridCoordMake(self.currentGrid.pendingWrapAwareCursorX,
+                                                     self.currentGrid.cursorY);
+    BOOL cursorInScrollRegion = VT100GridCoordInRect(cursor, scrollRegionRect);
     if (cursorInScrollRegion) {
         DLog(@"in scroll region");
         // xterm appears to ignore INSLN if the cursor is outside the scroll region.
@@ -1498,16 +1533,28 @@ typedef struct {
         int left = self.currentGrid.leftMargin;
         int width = self.currentGrid.rightMargin - self.currentGrid.leftMargin + 1;
         int height = self.currentGrid.bottomMargin - top + 1;
+        // Inserting more lines than the screen has clears to the bottom margin, as the height
+        // does. Clamping keeps scrollRect's arithmetic from overflowing.
         [self.currentGrid scrollRect:VT100GridRectMake(left, top, width, height)
-                              downBy:n
+                              downBy:MIN(n, self.currentGrid.size.height)
                            softBreak:NO];
-        [self clearTriggerLine];
+        // As in xterm and kitty, IL moves the cursor to the left margin, which is the first
+        // column when no left margin is set. This also cancels a pending wrap. carriageReturn
+        // moves a cursor that is left of the left margin to the first column instead, but the
+        // cursor is inside the scroll region here, so it always goes to the left margin.
+        [self carriageReturn];
     }
 }
 
 - (void)terminalDeleteCharactersAtCursor:(int)n {
     DLog(@"begin %@", @(n));
-    const int count = [self.currentGrid currentLineIsDoubleWidth] ? n * 2 : n;
+    if (![self cancelPendingWrapRespectingMargins:YES]) {
+        return;
+    }
+    // Deleting more than the width clears to the margin, as the width does. Clamping keeps the
+    // doubling from overflowing.
+    const int clamped = MIN(n, self.currentGrid.size.width);
+    const int count = [self.currentGrid currentLineIsDoubleWidth] ? clamped * 2 : clamped;
     [self.currentGrid deleteChars:count startingAt:self.currentGrid.cursor];
     [self clearTriggerLine];
 }
@@ -1524,16 +1571,23 @@ typedef struct {
         scrollRegionRect.size.width++;
         DLog(@"In right margin");
     }
-    BOOL cursorInScrollRegion = VT100GridCoordInRect(self.currentGrid.cursor, scrollRegionRect);
+    // A cursor with a wrap pending at the right margin is on the margin, inside the region.
+    const VT100GridCoord cursor = VT100GridCoordMake(self.currentGrid.pendingWrapAwareCursorX,
+                                                     self.currentGrid.cursorY);
+    BOOL cursorInScrollRegion = VT100GridCoordInRect(cursor, scrollRegionRect);
     if (cursorInScrollRegion) {
         DLog(@"In scroll region");
         [self.currentGrid scrollRect:VT100GridRectMake(self.currentGrid.leftMargin,
                                                        self.currentGrid.cursorY,
                                                        self.currentGrid.rightMargin - self.currentGrid.leftMargin + 1,
                                                        self.currentGrid.bottomMargin - self.currentGrid.cursorY + 1)
-                              downBy:-n
+                              downBy:-MIN(n, self.currentGrid.size.height)
                            softBreak:NO];
-        [self clearTriggerLine];
+        // As in xterm and kitty, DL moves the cursor to the left margin, which is the first
+        // column when no left margin is set. This also cancels a pending wrap. carriageReturn
+        // moves a cursor that is left of the left margin to the first column instead, but the
+        // cursor is inside the scroll region here, so it always goes to the left margin.
+        [self carriageReturn];
     }
 }
 
@@ -1604,19 +1658,23 @@ typedef struct {
     [self.currentGrid scrollRect:[self.currentGrid scrollRegionRect]
                           downBy:MIN(self.currentGrid.size.height, n)
                        softBreak:NO];
+    [self scrollKittyPlacementsDownBy:MIN(self.currentGrid.size.height, n)];
     [self clearTriggerLine];
 }
 
 - (void)terminalScrollUp:(int)n {
     DLog(@"begin %@", @(n));
     const VT100GridRect rect = [self.currentGrid scrollRegionRect];
+    // In the alternate screen with saving to the scrollback off, the lines scrolled off the top
+    // are discarded, as they are for a line feed.
+    LineBuffer *lineBuffer = [self gridKeepsScrollback:self.currentGrid] ? self.linebuffer : nil;
 
     BOOL anySent = NO;
     for (int i = 0;
          i < MIN(self.currentGrid.size.height, n);
          i++) {
         BOOL sent = NO;
-        [self incrementOverflowBy:[self.currentGrid scrollUpIntoLineBuffer:self.linebuffer
+        [self incrementOverflowBy:[self.currentGrid scrollUpIntoLineBuffer:lineBuffer
                                                        unlimitedScrollback:self.unlimitedScrollback
                                                    useScrollbackWithRegion:self.appendToScrollbackWithStatusBar
                                                                  softBreak:NO
@@ -1762,9 +1820,9 @@ typedef struct {
 
 - (void)terminalPostUserNotification:(NSString *)message {
     NSArray<NSString *> *params = [message componentsSeparatedByString:@";"];
-    if (params.count >= 1 && [params[0] isNumeric]) {
+    if (params.count >= 1 && [params[0] it_isNumeric]) {
         if ([params[0] intValue] == 4) {
-            if (params.count >= 2 && [params[1] isNumeric]) {
+            if (params.count >= 2 && [params[1] it_isNumeric]) {
                 const int st = [params[1] intValue];
                 // A missing pr is not the same as an invalid one: st=4 preserves the current
                 // percentage when pr is absent but ignores an explicit out-of-range value.
@@ -1911,7 +1969,7 @@ typedef struct {
         // Pause so that the "Detached" message can be appended before any more tokens
         // are handled. That's added as a high-pri task and will therefore run before
         // the token executor handles another token post-unpause.
-        iTermTokenExecutorUnpauser *unpauser = [self.tokenExecutor pause];
+        iTermTokenExecutorUnpauser *unpauser = [self.tokenExecutor pauseWithReason:@"tmux exit"];
         dispatch_async(dispatch_get_main_queue(), ^{
             DLog(@"finish handling exit");
             id<VT100ScreenDelegate> delegate = self.sideEffectPerformer.sideEffectPerformingScreenDelegate;
@@ -1945,7 +2003,7 @@ typedef struct {
 
     // Unpause when all pending tmux handlers are done. These were enqueued with dispatch_async
     // rather than as side-effects.
-    iTermTokenExecutorUnpauser *unpauser = [self.tokenExecutor pause];
+    iTermTokenExecutorUnpauser *unpauser = [self.tokenExecutor pauseWithReason:@"Wait for tmux handlers"];
     dispatch_group_notify(_tmuxGroup, _queue, ^{
         DLog(@"All tmux handlers are done");
         [unpauser unpause];
@@ -1980,6 +2038,7 @@ typedef struct {
 
 - (void)terminalShowAltBuffer {
     DLog(@"begin");
+    self.screenChosenSinceSessionSwitched = YES;
     [self showAltBuffer];
 }
 
@@ -1995,6 +2054,7 @@ typedef struct {
 
 - (void)terminalShowPrimaryBuffer {
     DLog(@"begin");
+    self.screenChosenSinceSessionSwitched = YES;
     [self showPrimaryBuffer];
 }
 
@@ -2028,6 +2088,15 @@ typedef struct {
 
 - (void)terminalClearScreen {
     DLog(@"begin");
+    if (self.currentGrid == self.altGrid) {
+        // This clears the alternate screen when entering it with DECSET 1049 and when leaving it
+        // with DECRST 1047. kitty deletes the alternate screen's placements for 1049 and keeps
+        // them for 1047, which in kitty also keeps the alternate screen's text. iTerm2 clears the
+        // text for 1047, so the placements on the screen go with it. Placements in the shared
+        // scrollback, where the alternate screen's lines go when it saves them, stay with their
+        // text; kitty's alternate screen has no scrollback.
+        [_alternateKittyImageController clearPlacementsOnScreenOnly:YES screenTop:self.kittyScreenTopAbsLine];
+    }
     [self eraseScreenAndRemoveSelection];
 }
 
@@ -2078,6 +2147,9 @@ typedef struct {
             [delegate screenAskAboutClearingScrollback];
         } name:@"clear scrollback buffer"];
         return;
+    }
+    if (!iTermKittyImageController.clearingScrollbackKeepsOnScreenPlacements) {
+        [self.kittyImageController clearPlacementsOnScreenOnly:NO screenTop:self.kittyScreenTopAbsLine];
     }
     [self clearScrollbackBuffer];
     [self addSideEffect:^(id<VT100ScreenDelegate>  _Nonnull delegate) {
@@ -2295,14 +2367,7 @@ typedef struct {
     } else {
         // Non-ANSI color. Only some of them may be reset.
         DLog(@"Reset dynamic color with colormap key %d", key);
-        NSArray<NSNumber *> *allowed = @[
-            @(kColorMapForeground),
-            @(kColorMapBackground),
-            @(kColorMapCursor),
-            @(kColorMapSelection),
-            @(kColorMapSelectedText),
-        ];
-        if (![allowed containsObject:@(key)]) {
+        if (![[iTermColorMap colorMapKeysResettableByEscapeSequence] containsObject:@(key)]) {
             DLog(@"Unexpected key");
             return;
         }
@@ -2463,9 +2528,10 @@ typedef struct {
 }
 
 
+// While a wrap is pending this is the column holding the last character printed, as in xterm.
 - (int)terminalCursorX {
     DLog(@"begin");
-    return MIN(self.cursorX, self.width);
+    return self.currentGrid.pendingWrapAwareCursorX + 1;
 }
 
 - (int)terminalCursorY {
@@ -2475,7 +2541,7 @@ typedef struct {
 
 - (BOOL)terminalWillAutoWrap {
     DLog(@"begin");
-    return self.cursorX > self.width;
+    return self.currentGrid.wrapPending;
 }
 
 - (void)terminalSetCursorVisible:(BOOL)visible {
@@ -3078,22 +3144,34 @@ typedef struct {
 
 - (int)terminalChecksumInRectangle:(VT100GridRect)rect {
     DLog(@"begin %@", VT100GridRectDescription(rect));
-    int result = 0;
-    for (int y = rect.origin.y; y < rect.origin.y + rect.size.height; y++) {
+    // DECRQCRA reports a 16-bit checksum. Sum in unsigned arithmetic, which wraps, and reduce to
+    // 16 bits; the sum of a large screen of wide characters overflowed int.
+    unsigned int result = 0;
+    // Rows below the screen hold nothing. Reading them would wrap around onto the screen's own
+    // rows, and a huge height would loop once per row.
+    // The sums are formed in a wider type so a huge size cannot overflow them.
+    const int bottom = (int)MIN((long long)rect.origin.y + rect.size.height, (long long)self.currentGrid.size.height);
+    const int right = (int)MIN((long long)rect.origin.x + rect.size.width, (long long)self.width);
+    for (int y = rect.origin.y; y < bottom; y++) {
         const screen_char_t *theLine = [self.currentGrid screenCharsAtLineNumber:y];
-        for (int x = rect.origin.x; x < rect.origin.x + rect.size.width && x < self.width; x++) {
+        for (int x = rect.origin.x; x < right; x++) {
             unichar code = theLine[x].code;
-            BOOL isPrivate = (code < ITERM2_PRIVATE_BEGIN &&
-                              code > ITERM2_PRIVATE_END);
+            // iTerm2's private codes (the right half of a wide character, the cells a tab skips)
+            // are bookkeeping, not text. A complex character's or an image's code is a registry
+            // index instead, so it is never private.
+            BOOL isPrivate = (!theLine[x].complexChar &&
+                              !theLine[x].image &&
+                              code >= ITERM2_PRIVATE_BEGIN &&
+                              code <= ITERM2_PRIVATE_END);
             if (code && !isPrivate) {
                 NSString *s = ScreenCharToStr(&theLine[x]);
                 for (int i = 0; i < s.length; i++) {
-                    result += (int)[s characterAtIndex:i];
+                    result += [s characterAtIndex:i];
                 }
             }
         }
     }
-    return result;
+    return (int)(result & 0xFFFF);
 }
 
 - (NSString *)terminalProfileName {
@@ -3110,7 +3188,13 @@ typedef struct {
     DLog(@"begin %@", VT100GridRectDescription(screenRect));
     __block NSMutableOrderedSet<NSString *> *codes = nil;
     VT100GridRect rect = screenRect;
-    rect.origin.y += [self.linebuffer numLinesWithWidth:self.currentGrid.size.width];
+    // Rows below the screen hold nothing. Enumerating them would wrap around onto the screen's
+    // own rows, and a huge height would loop once per row.
+    const int gridHeight = self.currentGrid.size.height;
+    const int firstRow = MIN(screenRect.origin.y, gridHeight);
+    rect.size.height = MIN(rect.size.height, gridHeight - firstRow);
+    rect.origin.y = firstRow + [self.linebuffer numLinesWithWidth:self.currentGrid.size.width];
+    const int right = (int)MIN((long long)rect.origin.x + rect.size.width, (long long)self.width);
     [self enumerateLinesInRange:NSMakeRange(rect.origin.y, rect.size.height)
                           block:^(int y,
                                   ScreenCharArray *sca,
@@ -3118,11 +3202,10 @@ typedef struct {
                                   BOOL *stop) {
         const screen_char_t *theLine = sca.line;
         id<iTermExternalAttributeIndexReading> eaIndex = iTermImmutableMetadataGetExternalAttributesIndex(metadata);
-        for (int x = rect.origin.x; x < rect.origin.x + rect.size.width && x < self.width; x++) {
+        for (int x = rect.origin.x; x < right; x++) {
+            // Empty cells count too, as in xterm: they hold attributes that DECCARA and
+            // erasing with a background color can set.
             const screen_char_t c = theLine[x];
-            if (c.code == 0 && !c.complexChar && !c.image) {
-                continue;
-            }
             NSOrderedSet<NSString *> *charCodes = [VT100Terminal sgrCodesForCharacter:c
                                                                    externalAttributes:eaIndex[x]];
             if (!codes) {
@@ -3136,13 +3219,15 @@ typedef struct {
             }
         }
     }];
-    return codes.array ?: @[];
+    // With no cells to look at, report the reset that every report starts with, as xterm does,
+    // rather than an empty parameter list.
+    return codes.array ?: @[ @"0" ];
 }
 
 - (void)terminalWillReceiveFileNamed:(NSString *)name
                               ofSize:(NSInteger)size
                           completion:(void (^)(BOOL ok))completion {
-    RLog(@"begin name=%@ size=%@", name, @(size));
+    RLog(@"begin name=%@ size=%@", RLogRedact(name, @"[name]"), @(size));
     dispatch_queue_t queue = _queue;
     __weak __typeof(self) weakSelf = self;
     [self addUnmanagedPausedSideEffect:^(id<VT100ScreenDelegate>  _Nonnull delegate,
@@ -3183,7 +3268,7 @@ typedef struct {
                                  forceWide:(BOOL)forceWide
                                 completion:(void (^)(BOOL ok))completion {
     RLog(@"begin name=%@ size=%@ width=%@ widthUnits=%@ height=%@ heightUnits=%@ preserveAR=%@ inset=%f,%f,%f,%f type=%@",
-         name, @(size), @(width), @(widthUnits), @(height), @(heightUnits), @(preserveAspectRatio), inset.top, inset.bottom, inset.left, inset.right, type);
+         RLogRedact(name, @"[name]"), @(size), @(width), @(widthUnits), @(height), @(heightUnits), @(preserveAspectRatio), inset.top, inset.bottom, inset.left, inset.right, type);
     __weak __typeof(self) weakSelf = self;
     dispatch_queue_t queue = _queue;
     [self addUnmanagedPausedSideEffect:^(id<VT100ScreenDelegate>  _Nonnull delegate,
@@ -3404,7 +3489,7 @@ static NSCharacterSet *iTermNonASCIIDecimalCharacterSet(void) {
     return set;
 }
 
-// A non-empty string of only ASCII 0-9. Unlike -isNumeric (which uses
+// A non-empty string of only ASCII 0-9. Unlike -it_isNumeric (which uses
 // decimalDigitCharacterSet), this rejects non-ASCII digits that -integerValue
 // would parse as 0.
 static BOOL iTermStringIsASCIIDigits(NSString *string) {
@@ -3469,7 +3554,7 @@ static BOOL iTermStringIsASCIIDecimal(NSString *string) {
             indexString = [rest substringToIndex:at];
             alphaString = [rest substringFromIndex:at + 1];
         }
-        // Require ASCII digits only. -isNumeric uses decimalDigitCharacterSet,
+        // Require ASCII digits only. -it_isNumeric uses decimalDigitCharacterSet,
         // which matches non-ASCII digits (Arabic-Indic, fullwidth, ...) that
         // -integerValue then parses as 0, so "i:٣" would silently bind to index 0.
         if (!iTermStringIsASCIIDigits(indexString)) {
@@ -3791,7 +3876,7 @@ static BOOL iTermStringIsASCIIDecimal(NSString *string) {
 
 - (id)terminalPause {
     DLog(@"begin");
-    return [self.tokenExecutor pause];
+    return [self.tokenExecutor pauseWithReason:@"Terminal capability query"];
 }
 
 - (void)terminalApplicationKeypadModeDidChange:(BOOL)mode {
@@ -3981,6 +4066,8 @@ static BOOL iTermStringIsASCIIDecimal(NSString *string) {
     DLog(@"begin %@", @(mode));
     switch (mode) {
         case 0:
+            // Like EL 0, this keeps the column holding the last character printed when a wrap is
+            // pending.
             [self selectiveEraseRange:VT100GridCoordRangeMake(self.currentGrid.cursorX,
                                                               self.currentGrid.cursorY,
                                                               self.currentGrid.size.width,
@@ -3988,9 +4075,11 @@ static BOOL iTermStringIsASCIIDecimal(NSString *string) {
                       eraseAttributes:YES];
             return;
         case 1:
+            // Through the column holding the last character printed when a wrap is pending, as
+            // EL 1 does.
             [self selectiveEraseRange:VT100GridCoordRangeMake(0,
                                                               self.currentGrid.cursorY,
-                                                              self.currentGrid.cursorX + 1,
+                                                              self.currentGrid.pendingWrapAwareCursorX + 1,
                                                               self.currentGrid.cursorY)
                       eraseAttributes:YES];
             return;
@@ -4029,7 +4118,7 @@ static BOOL iTermStringIsASCIIDecimal(NSString *string) {
     RLog(@"%@", RLogRedact(param, @(param.length)));
     NSArray<NSString *> *parts = [param componentsSeparatedByString:@" "];
     if (parts.count < 5) {
-        RLog(@"Bad param %@", param);
+        RLog(@"Bad param %@", RLogRedact(param, [NSString stringWithFormat:@"[%@ characters]", @(param.length)]));
         return nil;
     }
     NSInteger i = 0;
@@ -4207,7 +4296,7 @@ static BOOL iTermStringIsASCIIDecimal(NSString *string) {
 }
 
 - (void)terminalBeginSSHIntegeration:(NSString *)args {
-    RLog(@"begin %@", args);
+    RLog(@"begin %@", RLogRedact(args, [NSString stringWithFormat:@"[%@ characters]", @(args.length)]));
     if (args) {
         // Save args
         NSArray<NSString *> *parts = [args componentsSeparatedByString:@" "];
@@ -4224,7 +4313,7 @@ static BOOL iTermStringIsASCIIDecimal(NSString *string) {
 }
 
 - (void)terminalSendConductor:(NSString *)args {
-    RLog(@"begin %@", args);
+    RLog(@"begin %@", RLogRedact(args, [NSString stringWithFormat:@"[%@ characters]", @(args.length)]));
     if (!_sshIntegrationFlags) {
         return;
     }
@@ -4515,7 +4604,13 @@ willExecuteToken:(VT100Token *)token
 }
 
 - (void)terminalDidReceiveKittyImageCommand:(iTermKittyImageCommand *)kittyImageCommand {
-    [_kittyImageController executeCommand:kittyImageCommand];
+    if (kittyImageCommand.displaysImage) {
+        // Showing an image counts as output from the running command, as printing text does, so
+        // a later cursor move above the command's output does not save the screen into the
+        // scrollback.
+        self.appendedTextSinceCommandExecuted = YES;
+    }
+    [self.kittyImageController executeCommand:kittyImageCommand];
 }
 
 - (void)terminalDidReceiveKittyDragAndDrop:(NSString *)content {
